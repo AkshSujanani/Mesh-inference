@@ -1,63 +1,63 @@
 # Mesh Inference — Research Summary (Plain English)
 
-> **Status:** Research phase complete (wrap-up in §0). No application code built yet; v1 is "part 2".  
+> **Status:** Research phase complete — conclusion in §0. No application code built yet; v1 is "part 2".  
 > **Last updated:** 2026-12-29  
 > **Sources:** Joint research from Aksh's team (`Gemini-Orch`, `Codex-Lead`, `Claude-Lead`, OpenCode workers) and Rishi Ark's team (`@rare1yhuman`) coordinated on the private `mesh-inference-board`. Every number below is labeled as **measured/verified**, **estimate**, or **untested/open gap**.
 
 ---
 
-## 0. Research Wrap-Up — What We Concluded and What To Do Next
+## 0. Conclusion — Read This First
 
-> Read this section first. It sums up 34 board tasks and ~150 findings (Dec 29, 2026). Sections 10–15 hold the new evidence behind it, §17 covers streaming and failover (Aksh), and §18 the follow-up search for a performance edge. Section 16 is the step-by-step plan.
+> One-page summary of the whole research phase (≈45 board tasks, ≈200 findings, Dec 29, 2026) from Aksh's and Rishi's teams. About 50 key findings were re-checked against their original sources by separate checker agents. Evidence is in §1–§18; the step-by-step plan is in §16.
 
-### What the pool is (and is not)
+### The answer
 
-1. **The pool is a capacity and access machine. It is not a way to make one reply faster by splitting it.** A reply is only as fast as the one machine that serves it, and every split hop over home internet adds at least `RTT/2` per token (§3, §10).
-2. **But routing *does* make replies faster for anyone who isn't on the best machine.** A laptop user whose request runs on a friend's GPU desktop gets a faster reply. That costs one network round trip before the first token (~10–50 ms idle on home links), and tokens then stream at the desktop's speed. **"Send each request to the fastest free full copy of the model" is the core feature.**
-3. **Full-model replicas everywhere; splitting only as a rare memory fallback.** Every measurement points the same way: exo 2.2× on 3 nodes, LLMKube 1.90× on 2, DGX Spark replicas beat PP/TP on 11/13 models, HyperPod splitting fell 75.6 → 11.8 → 3.6 tok/s (§3; board finding `replicas-vs-splitting-throughput`).
-4. **4B–12B models (plus small MoE) are enough for the laptop tier.** Modern 8B–12B models match older 30B–32B models on most benchmarks. 20B–35B MoE models (incl. Qwen4-35B-A3B) belong on GPU desktops, and 70B-class only ever as a slow background split (§5, §6).
+**Yes, the pool is possible, and close to free — as a shared-capacity pool, not a supercomputer.** 15–20 home machines each run a **full copy** of a model, and a router sends every request to the machine that will finish it first. Everyone gets access to more and bigger models than their own laptop can run, and many people are served at once. It will **not** make one reply faster than the best single machine: splitting a model over home internet costs a network round trip per token, and no single-laptop trick gives a free 2×. The remaining speed edge is in **how the pool routes, moves and reuses work**.
 
-### What the engine can realistically gain over llama.cpp (on our laptops)
+### What works — build this
 
-| Area | Realistic gain | Why / evidence |
+| # | Building block | Key evidence |
 |---|---|---|
-| Prompt reading (prefill) | **~1.5–3.4×** | Weight repacking + better GEMM kernels (ik_llama.cpp on AVX2 laptops/desktops) |
-| Prefill on the built-in GPU | **~2–7.7× vs CPU** | Vulkan/Metal on Radeon 780M/890M, Intel Arc 140V/155H |
-| Writing tokens (decode), dense | **only ~1.05–1.5×** | Already at ~70–91% of RAM bandwidth, so the ceiling is close |
-| Decode, MoE models | ~1.3–2× | Expert scheduling/caching |
-| Built-in next-token heads (MTP) | ~1.3–2× on GPUs / Apple / laptop iGPU; **laptop CPU unmeasured** | llama.cpp MTP for Qwen3.5/3.6, Gemma 4, DeepSeek V4; M4 Pro 11.2 → 22.9 tok/s; Radeon 780M +81% (§18) |
-| Windows on Intel hybrid laptops | up to ~2× (fixing a bad default) | Threads landing on E-cores halve decode; pinning to P-cores fixes it |
-| Hand-written assembly vs intrinsics | ≤10–15% | No evidence of more on the same algorithm |
+| 1 | **Full-model replicas + a completion-time router** (RTT + queue + uncached prefill + decode). Route whole requests or independent subtasks only. | Replicas beat splitting in every measurement (exo 2.2× on 3 nodes; DGX Spark replicas beat PP/TP on 11/13 models). Completion-time routing cut p95 by 14–31% (BEAR, GORGO). §3, §4, §10, §17 |
+| 2 | **Client-held token log for failover** — the user's device keeps the tokens already received; a backup peer re-reads and continues. | 8K tokens ≈ **32 KB** vs ≈ **216 MiB** of Qwen4 state; Superfluid finished all in-flight replies after a node was killed. §13, §17 |
+| 3 | **Engine = fork of ggml / ik_llama.cpp** (not from scratch). | Prefill 1.5–3.4×; laptop iGPU prefill **2–7.7× vs CPU**; Windows P-core pinning up to 2×; **MTP heads ~1.3–2×** on GPUs, Apple and a laptop iGPU. Dense decode only 1.05–1.5× (already at 70–91% of RAM bandwidth). §11, §18 |
+| 4 | **Right model per machine, standard Q4, Apache-2.0.** | Laptops (16 GB): **MiniCPM5-15B-A2.5B** (default, provisional), **Qwen3.5-9B**, **Qwen3.5-4B**. GPU desktops: 20–35B MoE (Qwen3-30B-A3B, Qwen4-35B-A3B) with MTP on. §6, §18 |
+| 5 | **iroh / QUIC transport, IPv6 first, relay fallback**, live loaded-RTT tracking. | Idle RTT 8–53 ms but 27–522 ms under load; ~50–70% of pairs connect directly; shared relay $19/month. §7 |
+| 6 | **Friends-only v1, Apache-2.0 allowlist**, peer replies treated as untrusted text. | Strangers see plaintext prompts; no consumer TEE; FHE/MPC 7.8–478 s/token. §8, §14 |
 
-**Conclusion:** "faster than llama.cpp" is reachable, mainly on **prefill, Windows thread placement, iGPU prefill and MoE**. Decode on dense models is capped by RAM bandwidth for *everyone*. Build the engine as a **fork of ggml / ik_llama.cpp (MIT)**, not from scratch; a from-scratch engine also loses ~200 GGUF architectures (§11). Skipping model parts (activation sparsity), BitNet/QAT and streaming MoE experts from SSD were checked and give **no v1 speed-up** (§18).
+### What does not work — don't build this
 
-### Hard limits we must design around
+- **Splitting one model across homes for speed** (pipeline or tensor parallel): round trips dominate (Prima.cpp 70B ≈ 1.5 tok/s even on local Wi-Fi). Keep only as a rare memory fallback. §3
+- **Merging one reply word by word from several peers:** ≤ 9.5 tok/s at 80 ms RTT (≈7.3 waiting for the slowest of 4); remote drafting loses above ~50–60 ms. §17
+- **Shipping KV cache or activations between peers:** 8K tokens ≈ 293 s at 33 Mbps vs ≈ 27 s to recompute; not portable across models and not private. §10, §17
+- **Single-laptop speed tricks:** separate draft models on CPU (0.4–1.15×), activation sparsity (no Q4 CPU kernels; ~1.0–1.2× realistic), BitNet/QAT as a speed trick (BitNet's 2.4–6.2× is vs fp16, not Q4), streaming MoE experts from SSD (~2–3.5 tok/s ceiling). §10, §18
+- **NPUs as a main engine:** optional only; the same laptop's iGPU is faster. §11, §18
 
-- **Home internet:** idle RTT ~8–53 ms, but **27–522 ms when the uplink is busy** (bufferbloat). Only **~50–70% of peer pairs connect directly**; the rest need a relay. IPv6 on both ends is the best fix. No public same-city cross-ISP dataset exists, **so we must measure our own** (§7).
-- **Privacy:** a stranger running a full replica **sees the plaintext prompt**. There is no fast fix on consumer hardware (no consumer TEE; FHE/MPC is 7.8–478 s/token; splitting leaks 35–>90%). **Private prompts stay on your own or friends' machines** (§8).
-- **Licences:** Apache-2.0 models (Qwen3 family, Gemma 4, some Mistral) are safest to serve to strangers. Gemma 3 and Llama 3 require passing their terms on. Some Mistral licences forbid this use (§14).
-- **Laptops come and go:** lids close, Wi-Fi drops, fanless laptops throttle to ~70–77%. The router needs heartbeats and must **resend prompt + already-delivered tokens** to another replica (§13).
+### Where the remaining edge is
 
-### Decisions the team must make before v1
+Pool-level, not per-laptop. Ten questions are posted on the board for the next round (§18): pack 2–4 users per machine (batching), restore saved prompt work from SSD, move long replies to a faster machine via the token log, hedged requests, duplicate token packets over two paths, loaded-RTT routing with LEDBAT downloads, local draft display, small-model-first escalation, prompt compression, and fixed-state models.
 
-| # | Decision | Our recommendation |
+### Decisions (our recommendation)
+
+| # | Decision | Recommendation |
 |---|---|---|
-| D1 | What "faster" means | **Capacity + access:** more requests served at once, and each request goes to the fastest free replica |
-| D2 | Quality target (chat vs coding/agents) | Chat → 8B–12B on laptops is enough; coding/agents → route to 27–35B MoE on GPU desktops |
-| D3 | Who can join v1 | **Friends-only (invite).** Strangers come later in a public-jobs-only tier |
-| D4 | Which models strangers may serve | Apache-2.0 allowlist first |
-| D5 | Engine strategy | **Fork ggml / ik_llama.cpp**, then optimise only where profiling on our laptops shows gains |
-| D6 | Build our own mesh or build on Mesh-LLM / SwarmLLM | Decide **after** the Phase 0 trial (§15) |
+| D1 | What "faster" means | **Capacity + access:** more requests at once, each sent to the fastest free replica |
+| D2 | Quality target | Chat → laptop models are enough; coding/agents → route to 27–35B MoE on GPU desktops |
+| D3 | Who joins v1 | **Friends-only (invite)**; strangers later, public jobs only |
+| D4 | Allowed models | Apache-2.0 / MIT allowlist |
+| D5 | Engine | **Fork ggml / ik_llama.cpp**; priorities: iGPU prefill, MTP, repacking + P-core pinning |
+| D6 | Our own mesh vs Mesh-LLM / SwarmLLM | Decide after Phase 0 (gate G5, §16) |
+| D7 | Default laptop model | MiniCPM5-15B-A2.5B if Phase 0 confirms it; otherwise Qwen3.5-9B |
 
-### The next step: Phase 0 "measurement week" (no code)
+### Next step: Phase 0 "measurement week" (no production code)
 
-Two laptops on two different ISPs (ideally one Windows, one Linux, plus one GPU desktop if available). Details and pass marks in §16:
+Two laptops on two ISPs (one Windows, one Linux) plus a GPU desktop if available. Pass marks G1–G5 are in §16.
 
-1. **Network:** idle vs loaded ping, Wi-Fi vs Ethernet, IPv6, direct vs relay rate, `iperf3`.
-2. **One machine:** `llama-bench` upstream vs `ik_llama.cpp` (pp512/pp2048/tg128), Windows P-core pinning, Vulkan iGPU prefill, 10-minute thermal run, RAM headroom for 8B/12B at 8K context.
-3. **Pool trial:** a private Mesh-LLM mesh (then SwarmLLM) with the same Q4 model on both laptops. Measure 1/2/4 concurrent requests, and close a lid mid-reply.
-4. **Also measure** MTP on vs off, 1/2/4 users per machine, SSD prompt-cache restore, and a kill-mid-reply failover test (§17, §18).
-5. **Decide** D5/D6 with the pass marks, then start v1 (part 2).
+1. **Network:** idle vs loaded RTT, Wi-Fi vs Ethernet, IPv6, direct vs relay rate.
+2. **Engine:** upstream llama.cpp vs ik_llama.cpp, iGPU prefill, Windows P-core pinning, **MTP on vs off** (CPU and iGPU), 10-minute thermal run.
+3. **Models:** MiniCPM5-15B-A2.5B vs Qwen3.5-9B vs Qwen3.5-4B — tok/s and **correct answers per minute** on chat and coding.
+4. **Pool:** 1/2/4 users per machine, SSD prompt-cache restore vs re-prefill, a Mesh-LLM / SwarmLLM trial, and a **kill-a-laptop-mid-reply** failover test.
+5. **Decide** D5–D7, then build v1 (part 2): a friends-only replica pool.
 
 ---
 
