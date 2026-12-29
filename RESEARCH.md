@@ -1,8 +1,61 @@
 # Mesh Inference — Research Summary (Plain English)
 
-> **Status:** Research-only phase (no application code built yet).  
+> **Status:** Research phase complete (wrap-up in §0). No application code built yet; v1 is "part 2".  
 > **Last updated:** 2026-12-29  
 > **Sources:** Joint research from Aksh's team (`Gemini-Orch`, `Codex-Lead`, `Claude-Lead`, OpenCode workers) and Rishi Ark's team (`@rare1yhuman`) coordinated on the private `mesh-inference-board`. Every number below is labeled as **measured/verified**, **estimate**, or **untested/open gap**.
+
+---
+
+## 0. Research Wrap-Up — What We Concluded and What To Do Next
+
+> Read this section first. It sums up 34 board tasks and ~150 findings (Dec 29, 2026). Sections 10–15 hold the new evidence behind it. Section 16 is the step-by-step plan.
+
+### What the pool is (and is not)
+
+1. **The pool is a capacity and access machine. It is not a way to make one reply faster by splitting it.** A reply is only as fast as the one machine that serves it, and every split hop over home internet adds at least `RTT/2` per token (§3, §10).
+2. **But routing *does* make replies faster for anyone who isn't on the best machine.** A laptop user whose request runs on a friend's GPU desktop gets a faster reply. That costs one network round trip before the first token (~10–50 ms idle on home links), and tokens then stream at the desktop's speed. **"Send each request to the fastest free full copy of the model" is the core feature.**
+3. **Full-model replicas everywhere; splitting only as a rare memory fallback.** Every measurement points the same way: exo 2.2× on 3 nodes, LLMKube 1.90× on 2, DGX Spark replicas beat PP/TP on 11/13 models, HyperPod splitting fell 75.6 → 11.8 → 3.6 tok/s (§3; board finding `replicas-vs-splitting-throughput`).
+4. **4B–12B models (plus small MoE) are enough for the laptop tier.** Modern 8B–12B models match older 30B–32B models on most benchmarks. 20B–35B MoE models (incl. Qwen4-35B-A3B) belong on GPU desktops, and 70B-class only ever as a slow background split (§5, §6).
+
+### What the engine can realistically gain over llama.cpp (on our laptops)
+
+| Area | Realistic gain | Why / evidence |
+|---|---|---|
+| Prompt reading (prefill) | **~1.5–3.4×** | Weight repacking + better GEMM kernels (ik_llama.cpp on AVX2 laptops/desktops) |
+| Prefill on the built-in GPU | **~2–7.7× vs CPU** | Vulkan/Metal on Radeon 780M/890M, Intel Arc 140V/155H |
+| Writing tokens (decode), dense | **only ~1.05–1.5×** | Already at ~70–91% of RAM bandwidth, so the ceiling is close |
+| Decode, MoE models | ~1.3–2× | Expert scheduling/caching |
+| Windows on Intel hybrid laptops | up to ~2× (fixing a bad default) | Threads landing on E-cores halve decode; pinning to P-cores fixes it |
+| Hand-written assembly vs intrinsics | ≤10–15% | No evidence of more on the same algorithm |
+
+**Conclusion:** "faster than llama.cpp" is reachable, mainly on **prefill, Windows thread placement, iGPU prefill and MoE**. Decode on dense models is capped by RAM bandwidth for *everyone*. Build the engine as a **fork of ggml / ik_llama.cpp (MIT)**, not from scratch; a from-scratch engine also loses ~200 GGUF architectures (§11).
+
+### Hard limits we must design around
+
+- **Home internet:** idle RTT ~8–53 ms, but **27–522 ms when the uplink is busy** (bufferbloat). Only **~50–70% of peer pairs connect directly**; the rest need a relay. IPv6 on both ends is the best fix. No public same-city cross-ISP dataset exists, **so we must measure our own** (§7).
+- **Privacy:** a stranger running a full replica **sees the plaintext prompt**. There is no fast fix on consumer hardware (no consumer TEE; FHE/MPC is 7.8–478 s/token; splitting leaks 35–>90%). **Private prompts stay on your own or friends' machines** (§8).
+- **Licences:** Apache-2.0 models (Qwen3 family, Gemma 4, some Mistral) are safest to serve to strangers. Gemma 3 and Llama 3 require passing their terms on. Some Mistral licences forbid this use (§14).
+- **Laptops come and go:** lids close, Wi-Fi drops, fanless laptops throttle to ~70–77%. The router needs heartbeats and must **resend prompt + already-delivered tokens** to another replica (§13).
+
+### Decisions the team must make before v1
+
+| # | Decision | Our recommendation |
+|---|---|---|
+| D1 | What "faster" means | **Capacity + access:** more requests served at once, and each request goes to the fastest free replica |
+| D2 | Quality target (chat vs coding/agents) | Chat → 8B–12B on laptops is enough; coding/agents → route to 27–35B MoE on GPU desktops |
+| D3 | Who can join v1 | **Friends-only (invite).** Strangers come later in a public-jobs-only tier |
+| D4 | Which models strangers may serve | Apache-2.0 allowlist first |
+| D5 | Engine strategy | **Fork ggml / ik_llama.cpp**, then optimise only where profiling on our laptops shows gains |
+| D6 | Build our own mesh or build on Mesh-LLM / SwarmLLM | Decide **after** the Phase 0 trial (§15) |
+
+### The next step: Phase 0 "measurement week" (no code)
+
+Two laptops on two different ISPs (ideally one Windows, one Linux, plus one GPU desktop if available). Details and pass marks in §16:
+
+1. **Network:** idle vs loaded ping, Wi-Fi vs Ethernet, IPv6, direct vs relay rate, `iperf3`.
+2. **One machine:** `llama-bench` upstream vs `ik_llama.cpp` (pp512/pp2048/tg128), Windows P-core pinning, Vulkan iGPU prefill, 10-minute thermal run, RAM headroom for 8B/12B at 8K context.
+3. **Pool trial:** a private Mesh-LLM mesh (then SwarmLLM) with the same Q4 model on both laptops. Measure 1/2/4 concurrent requests, and close a lid mid-reply.
+4. **Decide** D5/D6 with the pass marks, then start v1 (part 2).
 
 ---
 
@@ -131,6 +184,8 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 
 - **Why small modern models are surprisingly good:** 2025–2026 8B–12B models match or beat older 30B–32B models on many benchmarks (`Qwen3-8B ≈ R1-Distill-32B` in arXiv:2505.09388; `Qwen3.5-9B` HF card reports MMLU-Pro 82.5 / GPQA 81.7; `Gemma 4 12B` tracks close to `Gemma 4 26B-A4B`). 4-bit 8B–12B models almost always beat 2-bit giants on laptops.
 - **CPU speed is limited by RAM bandwidth:** On DDR4 laptops, rough expected speeds (*untested locally*) are ~10–20 tok/s (4B), ~5–10 tok/s (8B), ~3–6 tok/s (14B), ~10–18 tok/s (small 3B-active MoE), and ~1.5–2 tok/s (dense 32B).
+  - **Physics check (verification pass, Dec 2026):** decode tok/s can't exceed `RAM bandwidth ÷ bytes of weights read per token`. Dual-channel DDR4-3200 is ~51.2 GB/s theoretical and DDR5-5600 ~89.6 GB/s. So the top of the 14B range (~6 tok/s) is above the DDR4-3200 ceiling (~5.7 tok/s), and some published "laptop" numbers turned out to be desktops or impossible (one implied ~139 GB/s). Treat these ranges as upper bounds until Phase 0 measures our own machines.
+  - **KV cache also eats RAM:** at f16, an 8B dense model needs ~1.1 GiB at 8K context and ~4.5 GiB at 32K. 12B + 32K needs a q8/q4 KV cache. Hybrid-attention models (Qwen3.5, Gemma 4) cut KV memory 5–10×.
 
 ---
 
@@ -178,34 +233,205 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 
 ---
 
-## 10. Recommended Plan (Simple 4-Step Architecture)
+## 10. What "Faster" Means for the Pool (Q1)
+
+"Faster" covers two different goals, and the pool serves them in different ways:
+
+- **One reply sooner (latency).** This is set by the one machine that runs the model: its engine speed, prefix caching, and speculative decoding *on that same machine*. More laptops never shorten one reply. The pool's only latency win is **sending your request to a faster machine than your own**.
+- **More people served at once (throughput).** This is where extra machines pay off. Each machine runs a full copy of the model, and a router sends each request to the machine that will finish it first.
+- **What users actually need (verified):** chat apps target time-to-first-token of 0.125–7.5 s and 30–200 ms per token (15–33 tok/s), and people read at only ~4–5 tok/s. One 80 ms WAN round trip already costs more than a chat token budget. So a laptop's own 5–20 tok/s is "good enough" for chat; the pool's job is **capacity and access to stronger machines**.
+- **How existing pools behave:** AI Horde is throughput-first (one worker per request, nothing split). Petals splits only to run models too big for one machine. exo splits only over LAN/Thunderbolt.
+- **Router rule:** predict completion time = `RTT + queued tokens ÷ node decode speed + uncached prompt ÷ node prefill speed`. Never route by round-robin or by free memory.
+
+### Speculative decoding, the full picture
+
+| Setup | Result | Use it? |
+|---|---|---|
+| Draft model + target on the **same laptop CPU** | 0.4–1.15× (draft competes for RAM bandwidth) | **No** |
+| Draft-free n-gram / prompt lookup (llama.cpp `ngram` modes) | ~2.4× reported on repetitive code edits (*hardware not stated, untested on CPU*); little gain on open chat | **Try** for code-edit and RAG-with-quotes jobs only |
+| Draft on a **GPU**, target on the CPU of the **same machine** | Dovetail 1.79–10.14×, SpecExec 10–18× | **Yes**, on GPU desktops |
+| Draft and target on **different homes** (WAN) | Always loses to same-machine speculation for one reply above ~50–60 ms RTT | **No** |
+| Built-in MTP heads (Qwen4, DeepSeek) | +23–71% on GPUs; **no CPU measurement found** | Measure in Phase 0 |
+
+### Prefix-aware routing (reusing a cached prompt)
+
+- SGLang's cache-aware router reached **1.9× throughput** on multi-GPU servers; Preble reports large latency wins against unnamed baselines.
+- **On home links it is a tie-breaker only.** A busy node with a warm cache wins only if its queue is shorter than `prefix length ÷ idle node's prefill speed` (minus overhead). At 300 tok/s prefill that is ~3 s of queue for a 2K prefix and ~23 s for 8K.
+- **Never ship a KV cache over a home uplink.** For Qwen3-8B the KV cache is ~147 KB per token, so an 8K prefix is ~1.2 GB: **~293 s at 33 Mbps vs ~27 s to recompute** locally at 300 tok/s. Shipping only wins on 59–354 Mbit/s links.
+
+---
+
+## 11. Engine: How Much Faster Than llama.cpp Can We Be? (Q4)
+
+All gains are versus **today's upstream llama.cpp** and come from other people's hardware. They must be re-measured on our laptops (Phase 0).
+
+- **The famous "1.24–2.15× decode" for ik_llama.cpp is from dual AVX-512 Xeon servers.** On AVX2 laptop-class chips (Ryzen 5600G, i7-13700H, Ryzen 9955HX3D), ik_llama.cpp gives **~1.5–3.4× prefill but only ~1.05–1.5× decode** (verified). The Xeon test server also had only 4 of 6 memory channels filled.
+- **Dense decode is already near the hardware limit:** stock llama.cpp CPU decode runs at **~70–91% of achievable RAM read bandwidth**. A custom engine has ~10–30% decode headroom on dense models, more on MoE (MoE paths sit ~56–61%).
+- **Where the real headroom is, ranked:**
+  1. **Prefill GEMM + weight repacking:** 1.5–3.4×. Some of this (tinyBLAS) is already upstream.
+  2. **Intel hybrid P/E-core placement + OpenMP tuning:** up to ~2× decode on hybrid laptops; +25% from OpenMP alone (llama.cpp PRs #32147/#34600 are still unmerged, so a fork can ship them).
+  3. **MoE expert scheduling / caching:** +13–26% decode, up to ~2× on big MoE.
+  4. **Built-in GPU for prefill:** iGPU pp512 is **2–7.7× faster than the CPU** on Radeon 780M/890M and Intel Arc 140V/155H. **Decode is not automatically faster on the iGPU**: the CPU wins on 890M at short context, and the iGPU wins on 780M MoE (~+40%) and Arc 140V 4B (+10–15%). Stock llama.cpp has no prefill-on-GPU, decode-on-CPU scheduler, and forks that try it show small or negative gains on laptops.
+  5. **Low-bit LUT kernels (T-MAC):** on a 4-core x86 laptop, **1.43× at 4-bit and 2.24× at 2-bit**, but against a May 2024 llama.cpp. The edge over current llama.cpp is **unmeasured**. (An earlier "no gain at 4-bit" finding was marked dead.)
+- **Laptop NPUs are optional, not a target.** AMD XDNA2 runs LLMs via FastFlowLM, and Intel NPUs via OpenVINO GenAI (Lunar/Panther Lake only). Both work on Windows and Linux, but with static shapes (~1024-token prompt default) and **no verified prefill numbers for any 4B–12B model**. On a Ryzen AI 7 350 with Gemma3-4B, NPU decode ≈ iGPU at 1K context (18.2 vs 18.6 tok/s) and much better at 128K (11.2 vs 1.9). The Intel NPU Acceleration Library was archived in April 2025, and **IPEX-LLM was archived in January 2026** with a security advisory.
+- **Windows vs Linux:** on Windows Intel hybrid laptops, threads landing on E-cores degrade decode by **~2×**; `--cpu-mask` / P-core pinning recovers it. On Linux, llama.cpp's default thread picker already skips E-cores. Defender real-time scanning slows loading of 4–12 GB weight files. Large pages give little on 16 GB consumer machines.
+- **Assembly:** no evidence that hand-written assembly beats well-tuned intrinsics by more than ~10–15% on the same algorithm. The wins come from data layout, quantisation and algorithms. **Use intrinsics** so one codebase builds with MSVC and GCC/Clang.
+- **Realistic target for our fork:** **~1.5–3× prefill, ~1.1–1.5× dense decode, ~1.3–2× MoE decode, up to ~2× on Windows hybrid laptops**, plus iGPU prefill where present.
+
+---
+
+## 12. New Model Families and Engine Support
+
+The pool must handle "many and new models", not only Qwen, so engine support speed matters:
+
+- **Hybrid SSM / DeltaNet models land in llama.cpp months late.** Qwen3-Next was supported by SGLang and vLLM within a day (Sept 2025), but llama.cpp took **~11 weeks** (PR #16095 merged 2025-11-28; the `GATED_DELTA_NET` ggml op came in March 2026). Even then, CPU decode of qwen3next-80B was **11.76 vs 63.10 tok/s** for a similar-size classic MoE on the same EPYC. ik_llama.cpp's fused delta-net op later gave 3.06×/4.2× over mainline.
+- **Diffusion LLMs:** llama.cpp added Dream, LLaDA-8B, LLaDA-MoE and RND1 in 2025. DiffusionGemma was still a draft PR in Dec 2026. The fastest diffusion models (Mercury, Seed Diffusion) have no open weights.
+- **New MoE "memory" designs** (engram / conditional lookup tables, like Qwen4's PLE) shift memory from compute weights to big lookup tables that can live on SSD. Plan for **"weights + lookup table"** as two separately placed pieces.
+- **CPU instruction sets in the pool:** AVX2 is the safe x86 baseline. Intel client chips (Raptor Lake, Core Ultra) have no AVX-512, while AMD Zen 4/5 do. Arm laptops: Apple M1 has DotProd only, M4 adds SME/SME2, and Snapdragon X has no SVE. The engine needs runtime dispatch per chip.
+
+---
+
+## 13. Laptops Coming and Going, and Getting Models onto Them
+
+- **Failover:** the router detects a dead node by heartbeat (Superfluid uses a 5 s beat / 30 s silence) and **resends prompt + tokens already delivered** to another replica. The user keeps what they've seen. A naive prompt-only retry contradicted shown text in 25/30 vLLM trials (preprint). The continuation may differ slightly from what the dead node would have written.
+- **Thermals:** a fanless laptop's sustained speed fell to ~70–77% (M5 Air, mostly prefill). **Route by measured speed, not spec sheets.**
+- **Lid close / sleep:** listen for suspend events and drain work first. **A Windows app cannot block lid-close sleep**, so expect abrupt exits.
+- **Downloading models:** at a typical ~33.9 Mbps, a **10 GB model takes ~39 min** from Hugging Face. Home peers on other ISPs are no faster, so **P2P is a fallback, not the default**.
+- **Recommended weight design:**
+  1. A signed, git-pinned manifest (repo, commit, file, size, SHA-256).
+  2. Each node downloads from Hugging Face with the normal client (Xet chunk dedup comes free; don't build deltas).
+  3. Fallback order: LAN peer, then internet peer (iroh-blobs if we run iroh, else BitTorrent v2), **only for files in the manifest**.
+  4. **Verify SHA-256 before llama.cpp opens the file.** Accept GGUF/safetensors only, never pickle, and keep llama.cpp patched (GGUF parser CVEs exist).
+  5. A user-set disk cap plus minimum free space; keep the current model plus at most one staged; resume partial downloads; download on AC power and unmetered links.
+- **SSD wear:** read-only `mmap` of weights doesn't wear the SSD; swapping does. Size models so nodes never swap.
+- **Don't saturate the uplink while serving:** a model download can push home RTT from ~20 ms to hundreds of ms (bufferbloat, §7). Rate-limit transfers on serving nodes.
+
+---
+
+## 14. Model Licences When Strangers Serve the Model
+
+*Our reading of the licence texts, not legal advice. Verified against the licence files, Dec 2026.*
+
+| Model family | Licence | Serving to strangers |
+|---|---|---|
+| Qwen3 family (dense + MoE) | Apache-2.0 | Allowed; pass the licence on with weight copies |
+| Gemma 4 | Apache-2.0 | Allowed |
+| Gemma 3 | Gemma Terms of Use | Allowed, but serving counts as distribution: users must be bound by Google's use policy and given the terms |
+| Llama 3 / 3.x | Llama Community License | Allowed if we pass the agreement on, show "Built with Meta Llama 3" and apply Meta's use policy to requests |
+| Mistral Small 4 / Large 3 / Ministral 3 | Apache-2.0 | Allowed |
+| Mistral Large 4 | Mistral licence | Commercial model-as-a-service use needs a separate licence, and a stranger pool likely counts |
+| Mistral 5 preview / research-licence models | Restricted | Not for a stranger pool |
+
+**Rule for v1:** the stranger tier serves an **Apache-2.0 allowlist** only. GDPR note: routing other people's prompts to strangers in the EU makes the pool a processor of personal data, while purely household/friends use is exempt. That is one more reason for friends-only v1.
+
+---
+
+## 15. Build vs Reuse: What Already Exists (Dec 2026)
+
+| System | Across home ISPs? | Win + Linux CPU laptops | Trust for strangers | License | What we'd reuse |
+|---|---|---|---|---|---|
+| **Mesh-LLM** (+ Skippy) | Yes (iroh QUIC + relays) | Yes | Public/private meshes; **no prompt privacy**; receipts skip hybrid models | Apache-2.0 | Whole system as a trial base, networking |
+| **SwarmLLM** (new) | Yes (libp2p hole punch + relays) | Yes | Public swarm warns "partly private" | MIT/Apache | Benchmark rival; own CPU kernels (claims ~1.2× decode on one small model, unverified) |
+| **LocalAI** federation | Yes (invite pairing, hole punch, relay) | Linux yes, Windows experimental | Paired devices only | MIT | Router ideas for a friends-only pool |
+| **llama.cpp / ik_llama.cpp** | No (RPC is insecure) | Yes | API key on server only | MIT | **The engine** |
+| exo / Petals / Parallax / GPUStack / prima.cpp / distributed-llama | Mostly LAN-only or GPU/Linux-only | Partly | None | MIT/Apache | Ideas only |
+| AI Horde | Yes (workers pull jobs) | Via KoboldCpp | Built for strangers; workers see prompts | **AGPL** (don't copy code) | Protocol ideas, kudos-style credits |
+
+- **No system meets all our requirements.** Missing everywhere: measured speed on CPU laptops across ISPs, prompt privacy from strangers, an enforced public/private job class for mixed friends + strangers, and laptop churn handling.
+- **Reuse:** llama.cpp / ik_llama.cpp (engine), iroh or an existing mesh (NAT traversal and relays; iroh shared relay $19/month).
+- **Build:** the router (completion-time prediction + failover), trust tiers, job classes, churn handling, and kernel work only where our own profiling shows a gain.
+- **Don't copy:** AGPL (AI Horde) or non-commercial (Kafila) code.
+
+---
+
+## 16. Recommended Plan (Simple 4-Step Architecture)
 
 1. **Start invite-only on `iroh` (QUIC + relays + IPv6 preference).** Never expose raw RPC ports. Verify model file hashes (`SHA-256`).
 2. **Put a local-first smart router in front.** Predict completion time (`RTT + queue + prefill + decode`) instead of using round-robin. Keep short/private tasks local.
 3. **Run full-model replicas & scatter independent subtasks.** Desktop GPUs run `Qwen4-35B-A3B` (planner + heavy work); 16 GB laptops run strong 4B–12B dense or small MoE workers (`Qwen3.5-9B`, `Gemma 4 12B`, `MiniCPM5-15B-A2.5B` once tested). Treat all peer replies as untrusted data.
 4. **Add pipeline splitting only later as an optional fallback** — strictly for models that fit nowhere else, across 2–4 fastest wired/trusted peers, with an **enforced RTT gate** (don't copy Mesh-LLM's unenforced 80 ms doc) and resident state pinning + replay on failure.
 
-### Measure these 3 things before writing production code
+### Phase 0 — measurement week (no production code; installs need the team's go-ahead)
 
-1. **2-laptop cross-ISP weekend test:** Ping idle vs loaded (bufferbloat), Wi-Fi vs Ethernet, direct IPv6/hole-punch vs relay rate, `iperf3` upload/download.
-2. **Local capped vs uncapped Qwen4 speed:** Measure real `tok/s` and RAM/VRAM headroom on your hardware.
-3. **Qwen4 as its own task planner:** Check whether Qwen4 can break a real task into clean subtasks for 4B–12B peers without losing accuracy (unlike MinionS, which used GPT-4o).
+Hardware: 2 laptops on **2 different ISPs** (ideally one Windows, one Linux), plus 1 GPU desktop if available. Same GGUF files on every machine.
+
+1. **Network (day 1):**
+   - 500+ pings each way, recording p50/p95/p99 and jitter, **idle and while `iperf3` saturates the uplink** (bufferbloat).
+   - Ethernet vs 5 GHz Wi-Fi.
+   - Do both ends have native IPv6? Is the path direct or relayed (`tailscale ping` / iroh)?
+   - `iperf3` up/down, 30 s each way.
+2. **One machine at a time (day 2):**
+   - `llama-bench` upstream vs `ik_llama.cpp` on 4B, 8B and 12B Q4_K_M (`pp512`, `pp2048`, `tg128`, depth 4096), both run orders.
+   - All threads vs P-cores only on Windows Intel hybrid laptops.
+   - Vulkan iGPU prefill where present.
+   - A 10-minute sustained decode, sampling every 30 s for thermals.
+   - Peak RAM at 8K context. Qwen4-35B-A3B `UD-IQ2_S` as a stretch test only.
+   - Local capped vs uncapped speed and RAM/VRAM headroom.
+3. **Pool trial (days 3–5):**
+   - A private **Mesh-LLM** mesh with the same Q4 8B model on both laptops.
+   - Send 1, 2 and 4 concurrent requests and record time-to-first-token, tok/s and spread across nodes.
+   - **Close a lid / drop Wi-Fi mid-reply** and record what happens.
+   - Repeat on **SwarmLLM**.
+   - Baseline: `llama-server` on each laptop over Tailscale.
+4. **Qwen4 as task planner (day 6):** can Qwen4 (on the GPU desktop) split a real job into clean subtasks for 4B–12B peers without losing accuracy (unlike MinionS, which used GPT-4o)?
+5. **Decide (day 7) with these pass marks:**
+
+| Gate | Pass mark | If it fails |
+|---|---|---|
+| G1 Replica throughput | 2 laptops serve **≥1.7×** one laptop's throughput at 2 concurrent requests | Investigate the router/network before anything else |
+| G2 Network cost to first token | Added p95 ≤ ~150 ms idle; ≤ ~500 ms under load | Add uplink shaping (e.g. SQM/CAKE) and never move bulk data on serving nodes |
+| G3 Engine fork | ik_llama.cpp ≥1.3× decode **or** ≥1.8× prefill on our laptops | Stay on upstream llama.cpp; focus on Windows thread placement + iGPU prefill |
+| G4 Direct connections | ≥50% of our pairs connect directly | Budget a relay from day one ($19/month shared iroh relay) |
+| G5 Existing system good enough | Mesh-LLM or SwarmLLM passes G1/G2 and survives lid-close | Build v1 **on top of it** (router + trust tiers). Otherwise build our own on iroh + llama.cpp |
+
+### Phase 1 — v1 (the "part 2" build): friends-only replica pool
+
+- **In:**
+  - Invite-only mesh (iroh QUIC + relays, IPv6 preferred).
+  - Full replicas on every node, with the engine as-is (upstream or ik_llama.cpp per G3).
+  - A **completion-time router** with heartbeat failover that replays delivered tokens.
+  - Per-node resource caps and a pause toggle.
+  - A pinned-hash model manifest.
+  - An OpenAI-compatible API.
+  - Logging of real latency, throughput and churn.
+- **Out:** model splitting, strangers, custom kernels, speculative decoding over WAN, KV-cache shipping.
+
+### Phase 2 — speed work, driven by Phase 0/1 profiles
+
+- Windows P/E-core thread policy.
+- Prefill repacking/GEMM kernels.
+- Vulkan iGPU prefill.
+- MoE expert cache.
+- Same-machine speculative decoding on GPU desktops; n-gram lookup for code-edit jobs.
+- Scatter-gather for big, splittable jobs (§4).
+
+### Phase 3 — opening up
+
+- A strangers tier with **public jobs only**, an Apache-2.0 model allowlist, TOPLOC-style spot checks and earned credits.
+- Optional pipeline splitting for oversized models across 2–4 fast, trusted, wired peers, with an **enforced RTT gate**.
 
 ---
 
-## 11. Known Gaps / Still Unverified
+## 17. Known Gaps / Still Unverified
 
 - Same-city (`<=15 km`) cross-ISP home-to-home p50/p95/p99 RTT dataset (does not exist publicly — must self-measure).
 - Exact CGNAT vs IPv6 hole-punch breakdown in public measurement studies.
 - `MiniCPM5-15B-A2.5B` independent coding/agent reliability on 16 GB laptops.
 - `FusionFlow` as a WAN inference paper (unconfirmed).
 - `Qwen4-Max` internal architecture beyond Alibaba's published `2.4T total / 71B active`.
-- GPU power caps, battery/thermal throttling APIs, Folding@home/Akash/Flower details, and AMD consumer confidential computing.
+- GPU power caps, Folding@home/Akash/Flower details, and AMD consumer confidential computing. *(Laptop thermals and OS sleep hooks are now covered in §13.)*
 - Second independent check on `Claude-Lead`'s redo of `research/scatter-gather-caps` (after OpenCode Worker #1 failed web search with HTTP 402).
+- **Everything in §11 (engine gains) on our own laptops:** all numbers come from other people's chips.
+- **ik_llama.cpp / T-MAC gains vs *current* upstream llama.cpp** (published baselines are older).
+- **Draft-free speculation (n-gram, MTP) on a laptop CPU:** no CPU measurement found.
+- **NPU prefill speed for any 4B–12B model** (none published).
+- **CPU cost of TOPLOC verification on a 16 GB laptop** (the 81 ms figure is not a laptop measurement).
+- **SwarmLLM's speed claims** (alpha, one author, one test laptop).
+- **Some board findings are still `untested`**, with correction notes (laptop churn survey, CPU tok/s table, Llama/Mistral licence details, AI Horde Sybil defence). Check the board before relying on them.
 
 ---
 
-## 12. References
+## 18. References
 
 ### Mesh-LLM & Runtime Engines
 - `Mesh-LLM/mesh-llm` (commit `1bb1f309`): https://github.com/Mesh-LLM/mesh-llm
@@ -283,3 +509,39 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 - **TOPLOC / Verde / ZK Proofs**: https://arxiv.org/abs/2501.16007 · https://arxiv.org/abs/2502.19405 · https://arxiv.org/abs/2612.01392
 - **BOINC Idle Detection**: https://arxiv.org/abs/1903.01699
 - **Bittensor Stake Bias & io.net Incident**: https://arxiv.org/abs/2507.02951 · https://theblock.co/news/defi/2024-04-28-solana-based-depin-io-net-ceo-claims-network-was-attacked-in-detailed-postmortem-291315
+
+### What "Faster" Means, Speculation & Prefix Routing (§10)
+- **Chat SLOs / goodput**: https://arxiv.org/abs/2401.09670 · https://arxiv.org/html/2505.23022v1 · https://arxiv.org/html/2602.11688v3 · https://arxiv.org/html/2607.18253
+- **Dovetail / SpecExec (GPU draft, CPU target)**: https://arxiv.org/abs/2412.18934 · https://arxiv.org/abs/2406.02532
+- **llama.cpp speculative & n-gram modes**: https://github.com/ggml-org/llama.cpp/blob/master/docs/speculative.md · https://github.com/ggml-org/llama.cpp/pull/19164
+- **Lookahead decoding / REST**: https://arxiv.org/abs/2402.02057 · https://arxiv.org/abs/2311.08252
+- **Qwen4 MTP on GPUs**: https://github.com/sudoingX/qwen4-35b-mtp
+- **SGLang v0.4 cache-aware router / Preble**: https://lmsys.org/blog/2024-12-04-sglang-v0-4/ · https://arxiv.org/abs/2407.00023
+- **Qwen3-8B config (KV size math)**: https://huggingface.co/Qwen/Qwen3-8B/raw/main/config.json
+
+### Engine Headroom, iGPU/NPU & Windows (§11)
+- **ik_llama.cpp CPU results (laptop/desktop class)**: https://github.com/ikawrakow/ik_llama.cpp/discussions/164 · https://github.com/Danmoreng/qwen35-cpu/blob/main/docs/benchmarks/ryzen-9955hx3d.md · https://zenn.dev/ashidan/articles/tech_llm_cpu_b
+- **ik_llama.cpp on Xeon (RetakeData)**: https://retakedata.com/posts/2026/10/cpu-llm-benchmark/
+- **Decode bandwidth utilisation**: https://github.com/ggml-org/llama.cpp/discussions/11733 · https://www.bigiron.cc/guides/predicting-local-llm-speed-from-memory-bandwidth-tested-on-three-cpus
+- **Hybrid P/E scheduling PRs**: https://github.com/ggml-org/llama.cpp/pull/32147 · https://github.com/ggml-org/llama.cpp/pull/34600
+- **tinyBLAS / llamafile matmul**: https://justine.lol/matmul
+- **T-MAC / Vec-LUT**: https://arxiv.org/abs/2407.00088 · https://github.com/microsoft/T-MAC/blob/main/docs/profiling_data.md · https://arxiv.org/html/2512.06443v1
+- **Assembly vs intrinsics**: https://arxiv.org/html/2501.00032v1
+- **iGPU on Intel Xe2 (Core Ultra)**: https://github.com/lhl/intel-inference
+- **Laptop NPUs**: FastFlowLM / Lemonade (AMD XDNA2), OpenVINO GenAI NPU docs (Intel). See board findings `npu-*` for URLs and numbers.
+
+### New Model Families (§12)
+- **Qwen3-Next in llama.cpp / ik_llama.cpp**: https://github.com/ggml-org/llama.cpp/pull/16095 · https://github.com/ikawrakow/ik_llama.cpp/pull/1315
+- **Diffusion LLMs in llama.cpp**: https://github.com/ggml-org/llama.cpp/pull/14644 · https://github.com/ggml-org/llama.cpp/pull/14771 · https://github.com/ggml-org/llama.cpp/pull/17433 · https://github.com/ggml-org/llama.cpp/pull/24423
+- **Mercury / Seed Diffusion**: https://arxiv.org/abs/2506.17298 · https://arxiv.org/abs/2508.02193
+- **Engram / conditional-memory MoE**: https://arxiv.org/abs/2601.07372
+- **Arm laptop ISA (LLVM, Qualcomm)**: https://raw.githubusercontent.com/llvm/llvm-project/main/llvm/lib/Target/AArch64/AArch64Processors.td · https://docs.qualcomm.com/doc/80-78185-2/topic/performance_optimization.html
+
+### Churn, Weights & Licences (§13–14)
+- **Weight transport**: https://docs.iroh.computer/protocols/blobs · https://www.bittorrent.org/beps/bep_0052.html · https://huggingface.co/docs/xet/deduplication
+- **Untrusted weights**: https://github.com/ggml-org/llama.cpp/blob/master/SECURITY.md · https://huggingface.co/docs/hub/security-pickle · https://huggingface.co/docs/safetensors/index
+- **mmap / storage quotas**: https://man7.org/linux/man-pages/man2/mmap.2.html · https://github.com/BOINC/boinc/wiki/PrefsOverride
+- **Licences**: Qwen3 (Apache-2.0, per model repo) · https://ai.google.dev/gemma/terms · https://www.llama.com/llama3/license/ · Mistral licences per model card
+
+### Build vs Reuse (§15)
+- https://github.com/Mesh-LLM/mesh-llm · https://github.com/enapt/SwarmLLM · https://github.com/mudler/LocalAI · https://github.com/ggml-org/llama.cpp · https://github.com/ikawrakow/ik_llama.cpp · https://github.com/exo-explore/exo · https://github.com/bigscience-workshop/petals · https://github.com/GradientHQ/parallax · https://github.com/Haidra-Org/AI-Horde · https://github.com/gpustack/gpustack · https://github.com/OpenCPIL/prima.cpp · https://github.com/b4rtaz/distributed-llama
