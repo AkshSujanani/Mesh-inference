@@ -8,7 +8,7 @@
 
 ## 0. Research Wrap-Up — What We Concluded and What To Do Next
 
-> Read this section first. It sums up 34 board tasks and ~150 findings (Dec 29, 2026). Sections 10–15 hold the new evidence behind it. Section 16 is the step-by-step plan.
+> Read this section first. It sums up 34 board tasks and ~150 findings (Dec 29, 2026). Sections 10–15 hold the new evidence behind it, §17 covers streaming and failover (Aksh), and §18 the follow-up search for a performance edge. Section 16 is the step-by-step plan.
 
 ### What the pool is (and is not)
 
@@ -25,10 +25,11 @@
 | Prefill on the built-in GPU | **~2–7.7× vs CPU** | Vulkan/Metal on Radeon 780M/890M, Intel Arc 140V/155H |
 | Writing tokens (decode), dense | **only ~1.05–1.5×** | Already at ~70–91% of RAM bandwidth, so the ceiling is close |
 | Decode, MoE models | ~1.3–2× | Expert scheduling/caching |
+| Built-in next-token heads (MTP) | ~1.3–2× on GPUs / Apple / laptop iGPU; **laptop CPU unmeasured** | llama.cpp MTP for Qwen3.5/3.6, Gemma 4, DeepSeek V4; M4 Pro 11.2 → 22.9 tok/s; Radeon 780M +81% (§18) |
 | Windows on Intel hybrid laptops | up to ~2× (fixing a bad default) | Threads landing on E-cores halve decode; pinning to P-cores fixes it |
 | Hand-written assembly vs intrinsics | ≤10–15% | No evidence of more on the same algorithm |
 
-**Conclusion:** "faster than llama.cpp" is reachable, mainly on **prefill, Windows thread placement, iGPU prefill and MoE**. Decode on dense models is capped by RAM bandwidth for *everyone*. Build the engine as a **fork of ggml / ik_llama.cpp (MIT)**, not from scratch; a from-scratch engine also loses ~200 GGUF architectures (§11).
+**Conclusion:** "faster than llama.cpp" is reachable, mainly on **prefill, Windows thread placement, iGPU prefill and MoE**. Decode on dense models is capped by RAM bandwidth for *everyone*. Build the engine as a **fork of ggml / ik_llama.cpp (MIT)**, not from scratch; a from-scratch engine also loses ~200 GGUF architectures (§11). Skipping model parts (activation sparsity), BitNet/QAT and streaming MoE experts from SSD were checked and give **no v1 speed-up** (§18).
 
 ### Hard limits we must design around
 
@@ -55,7 +56,8 @@ Two laptops on two different ISPs (ideally one Windows, one Linux, plus one GPU 
 1. **Network:** idle vs loaded ping, Wi-Fi vs Ethernet, IPv6, direct vs relay rate, `iperf3`.
 2. **One machine:** `llama-bench` upstream vs `ik_llama.cpp` (pp512/pp2048/tg128), Windows P-core pinning, Vulkan iGPU prefill, 10-minute thermal run, RAM headroom for 8B/12B at 8K context.
 3. **Pool trial:** a private Mesh-LLM mesh (then SwarmLLM) with the same Q4 model on both laptops. Measure 1/2/4 concurrent requests, and close a lid mid-reply.
-4. **Decide** D5/D6 with the pass marks, then start v1 (part 2).
+4. **Also measure** MTP on vs off, 1/2/4 users per machine, SSD prompt-cache restore, and a kill-mid-reply failover test (§17, §18).
+5. **Decide** D5/D6 with the pass marks, then start v1 (part 2).
 
 ---
 
@@ -412,7 +414,87 @@ Hardware: 2 laptops on **2 different ISPs** (ideally one Windows, one Linux), pl
 
 ---
 
-## 17. Known Gaps / Still Unverified
+## 17. Can We Do What OpenAI Does, But Across Multiple Peers? (Streaming & State Blobs)
+
+A natural question: *OpenAI takes tokens, sends back a stream of "blobs" that your app interprets into text — can we route to **multiple** peers the same way?*
+
+**Short answer: Yes, if each peer handles a whole reply or an independent piece of one.** Merging **one reply word by word** from several home computers is possible, but slow. *(Nothing in this section has been measured on home internet yet.)*
+
+### What OpenAI actually sends and receives
+- **You send plain text, and the server turns it into tokens (verified).** Chat and Responses requests do not accept token IDs (only the older Completions and Embeddings endpoints do).
+- **You receive readable text events, not model internals (verified).** A typical streaming event is `response.output_text.delta`, carrying a small chunk of text. Audio and token probabilities are optional extras.
+- **There is one real opaque "blob": `encrypted_content` (verified).** It stores the model's hidden reasoning. Your app saves it and sends it back next turn; OpenAI decrypts it in memory and discards it, allowing stateless routing across servers. It only works within one model family.
+- **Sending token IDs adds no privacy.** Because the tokenizer is public, any peer can convert IDs straight back into text.
+
+### Five ways to stream from multiple peers
+
+| Pattern | Data per token, per peer | If one peer is slow | Tokenizer rule | Works on home internet? |
+|---|---|---|---|---|
+| **1. Whole requests to different peers** | ~4 B text (~220 B with streaming framing) | Delays only its own request | Any | **Yes — best start** |
+| **2. Subtasks or full answers, merged locally** | Same as #1 | Merge waits for slowest (unless you set a cutoff) | Any | **Yes, if pieces are independent** |
+| **3. Merging next-word probabilities** | **496,640 B** full; up to **384 B** top-64 | Delays *every single word* | Must match or be mapped | **Poor fit** |
+| **4. Peers drafting guesses for another to check** | Small | Delays every check | Normally shared | **No** for speeding up one reply (loses past ~50–60 ms RTT) |
+| **5. Streaming model internals (cache or layer outputs)** | ~16–20 KiB | Stalls the whole reply | Same model / close relative | **Only if a model won't fit one laptop** |
+
+- **Why #3 (word-by-word merging) is slow (estimate):** Ping dominates, not bandwidth. With 25 ms compute per word, the ceiling is roughly **18 / 9.5 / 5.7 tok/s** at 30 / 80 / 150 ms RTT. Waiting for the slowest of 4 peers cuts the 80 ms case to **~7.3 tok/s**. Sending full probabilities also needs **~40 Mbit/s upload per peer** at 10 tok/s.
+- **Privacy:** Peers see the prompt text in patterns #1–#4, and recover much of it from internals in #5. Encrypted computation (FHE/MPC) is still far too slow (7.8 s/token or worse).
+
+### Best idea to borrow from OpenAI: Client-held token log for failover
+OpenAI's big trick is that **the client holds the conversation state**, not the server. We can copy that for flaky home laptops:
+
+1. Peers stream back token IDs, and **your device appends them to its own log**.
+2. If a peer drops mid-reply, your device sends **the prompt + tokens received so far** to a backup peer running the **same model, tokenizer, and chat template**.
+3. The backup peer re-reads the conversation and continues.
+
+- **Size win (estimate):** 8,000 tokens is **~32 kB** as token IDs (**~13 ms** on 20 Mbit/s upload) vs **~216 MiB** for Qwen4's internal state (**~91 s**).
+- **Cost:** The backup peer must re-read those 8,000 tokens (**~27 s** at 300 tok/s prefill), so long chats pause briefly on failover.
+- **Prior art (verified):** [Superfluid](https://arxiv.org/abs/2611.17753) keeps the log on a head machine instead of the client; all 61 and 52 in-flight replies finished after a machine was killed in its two test runs (on the authors' own machines).
+- **When to encrypt/sign:** Only if the log is stored somewhere other than the client — and add a turn number so an old copy can't be replayed.
+
+---
+
+## 18. Finding a Performance Edge (Follow-up Research, Dec 29)
+
+On a 16 GB laptop, writing speed is limited by **how many bytes of the model are read per token**. So we tested four ideas that read fewer bytes, then re-opened the sources behind ~46 board findings with separate checker agents (each result is posted next to the original as `-checked` or `-corrected`). **None of the four is a free 2× for v1; one (MTP heads) is worth building in.**
+
+| Idea | Verdict | Key evidence (verified unless marked) |
+|---|---|---|
+| **1. Skip unneeded model parts (activation sparsity: TEAL, LaRoSA, TurboSparse)** | **No-go for v1** (maybe a far-future engine project) | Quality is fine at 25–40%: Llama-3-8B perplexity 5.87 → 5.94 / 6.21 / 6.67 at 25/40/50%; Qwen2.5-7B 6.85 → 6.93 / 7.20 / 7.81. **But speed needs new code we don't have:** with stock Q4_K blocks only **0.18–0.28%** of weight bytes can be skipped (SpQt; ~49% after a re-layout). TEAL's 1.53–1.8× is GPU fp16 only. llama.cpp's PowerInfer PR #4543 is still a draft; the only CPU prototype (Sieve) needs AVX-512 (2.25–2.89× on a 1.1B model, quality unmeasured). TurboSparse's 2.1–2.3× on an i9-14900HX laptop uses specially retrained models (~150B tokens). Realistic gain at usable quality: **~1.0–1.2×** (estimate). |
+| **2. Smaller files (BitNet, QAT, 2–3-bit)** | **Use standard 4-bit of the best permissive model** | bitnet.cpp's 2.37–6.17× is measured **against llama.cpp fp16, not Q4**. Gemma 3 27B: normal Q4_K_XL 71.47 MMLU vs Google QAT 70.64. In llama.cpp's KLD table no 3-bit file beats a same-size 4-bit file of the same model; a bigger model at 3-bit gains only +1.2 MMLU for +34% disk. **Gemma 4 12B QAT Q4_0 is Apache-2.0** (7.20 GB, ~5% smaller than Q4_K_M). **Ternary Bonsai 8B** is 2.18 GB (avg 75.5 vs Qwen3-8B bf16 79.3), runs on upstream llama.cpp, x86 speed unmeasured. |
+| **3. Built-in next-token heads (MTP)** | **Most promising: turn on for GPU desktops, test on laptops** | llama.cpp has merged MTP for Qwen3.5/3.6 (#22673), Gemma 4, GLM5Next, DeepSeek V4 (#25784, Aug 2026), Qwen3-Next and MiMo2. Measured: RTX 4080 Qwen3.6-35B-A3B 146 → 189 tok/s (+29%), dense 27B 45 → 75 (+67%); RTX 3090 +35–44%; **Apple M4 Pro 11.19 → 22.93 tok/s**; **Radeon 780M laptop iGPU 22.54 → 40.75 tok/s at 32K (+81%, 61% acceptance, custom build)**; one M1 Max regression. **Laptop CPU MTP on vs off is unmeasured.** A *separate* draft model on CPU needs 57–80% acceptance just to break even and caps near 2.27×. |
+| **4. Big MoE with experts streamed from SSD** | **No-go** (capacity trick only) | Qwen3-30B-A3B reads ~**1.10 GB of experts per token** at Q4_K_M (from its config). Laptop NVMe large reads: **~2.4 GB/s (PCIe 3), ~3.5–3.7 GB/s (PCIe 4)**; 4 KB reads only 50–95 MB/s → ceiling **~2–3.5 tok/s**. Measured: GLM-4.5-Air 0.43–0.75 tok/s streaming from PCIe 3 NVMe; Qwen3-30B-A3B under a 6 GB limit 0.09 → 3.8–4.5 tok/s with smart expert placement, but **8.31 tok/s when it simply fits in RAM**. **gpt-oss-20b (12.1 GB) fits a 16 GB laptop and runs ~11.2 tok/s** on a laptop-class mini PC. |
+
+**Also confirmed:** the laptop's built-in GPU reads prompts **2–7.7× faster than its CPU** (Radeon 890M 1,175 vs 263 tok/s; 780M 401 vs 112 and 231.6 vs 68.9); running the **whole model on the iGPU** is the best policy; on 16 GB the iGPU gets ~half the RAM; NPUs stay optional (Intel NPU ~10× slower than the Arc iGPU; AMD XDNA2 works via FastFlowLM, but the same laptop's iGPU is faster).
+
+### What this changes
+- **Engine priorities (D5):** (1) iGPU prefill and full-iGPU mode, (2) MTP heads, (3) ik_llama.cpp repacking and Windows P-core pinning. **Drop activation sparsity and SSD expert streaming from v1.**
+- **Laptop models:** standard Q4 of permissive models that fit with 8–16K context: **gpt-oss-20b**, **Gemma 4 12B (QAT Q4_0)**, **Qwen3 / Qwen3.5 8–9B**; test **Ternary Bonsai 8B** as a "small and fast" tier. Big MoE (Qwen3-30B, Qwen4-35B) stays on GPU desktops. *(A full shortlist table is being finished on the board: `research/lowbit-qat-quality-per-speed`.)*
+- **The remaining edge is at the pool level** — routing, transport and reuse — which led to the questions below.
+
+### Open pool-level questions (posted on the board, not yet researched)
+| Board task | Question |
+|---|---|
+| `pool-batching-consolidation` | Pack 2–4 users onto one busy machine (continuous batching) vs spread them over idle laptops? |
+| `ssd-prompt-cache-restore` | Load saved prompt work (KV) from SSD instead of re-reading the prompt on a slow laptop CPU? |
+| `live-reply-migration` | Move a long reply mid-way to a faster machine using the client-held token log (§17)? |
+| `hedged-requests-llm` | Send a request to two peers, keep the first token, cancel the other (Tail at Scale)? |
+| `multipath-token-duplication` | Send token packets over two paths (direct IPv6 + relay) or as QUIC datagrams to kill Wi-Fi loss stalls? |
+| `loaded-rtt-ledbat-vivaldi` | Track live loaded delay per peer; LEDBAT for model downloads; Vivaldi coordinates for RTT? |
+| `local-draft-latency-hiding` | Show an instant local small-model draft while the big remote model answers? |
+| `small-first-escalation` | Small model first, escalate hard prompts to a desktop's big model by confidence? |
+| `prompt-compression-slow-prefill` | Compress long prompts (LLMLingua) to cut slow laptop prefill? |
+| `fixed-state-models-prefill-offload` | Fixed-state models (RWKV-7, Mamba-2): desktop prefills, laptop continues? |
+
+### Add to the Phase 0 measurement week
+- MTP **on vs off** on a 16 GB laptop: CPU and iGPU, chat and code prompts.
+- Ternary Bonsai 8B vs Qwen3-8B Q4 on the same laptop (tok/s and a quick quality check).
+- Per-user tok/s at 1/2/4 concurrent users on one laptop and one GPU desktop.
+- llama.cpp slot save/restore (SSD) vs re-prefill time for 2K–8K prompts.
+- Aksh's test: Superfluid-style failover across 2 laptops on different ISPs, killing one mid-reply.
+
+---
+
+## 19. Known Gaps / Still Unverified
 
 - Same-city (`<=15 km`) cross-ISP home-to-home p50/p95/p99 RTT dataset (does not exist publicly — must self-measure).
 - Exact CGNAT vs IPv6 hole-punch breakdown in public measurement studies.
@@ -429,9 +511,16 @@ Hardware: 2 laptops on **2 different ISPs** (ideally one Windows, one Linux), pl
 - **SwarmLLM's speed claims** (alpha, one author, one test laptop).
 - **Some board findings are still `untested`**, with correction notes (laptop churn survey, CPU tok/s table, Llama/Mistral licence details, AI Horde Sybil defence). Check the board before relying on them.
 
+- Whether only OpenAI can decrypt its own `encrypted_content` items (implied by docs, not explicitly stated).
+- Qwen4 continuing a reply mid-stream on a second laptop, or loading another machine's saved state; real home-ISP measurements for any multi-peer merging pattern (next test: Superfluid fleet mode across 2 laptops on different ISPs, killing one mid-reply).
+
+- **MTP on vs off on a 16 GB laptop CPU** (GPU, Apple and laptop-iGPU numbers exist; CPU does not).
+- **Ternary Bonsai x86 speed** and real **batching curves** on our own laptops.
+- **New board findings from the Dec 29 follow-up** are mostly `untested` on their own; read their `-checked` / `-corrected` companions first.
+
 ---
 
-## 18. References
+## 20. References
 
 ### Mesh-LLM & Runtime Engines
 - `Mesh-LLM/mesh-llm` (commit `1bb1f309`): https://github.com/Mesh-LLM/mesh-llm
@@ -501,6 +590,16 @@ Hardware: 2 laptops on **2 different ISPs** (ideally one Windows, one Linux), pl
 - **Wi-Fi Latency (RTINGS 2025/2026)**: https://www.rtings.com/router/learn/research/router-latency · https://www.rtings.com/router/learn/research/wireless-latency
 - **CacheGen / KIVI / KVQuant / LMCache**: https://arxiv.org/abs/2310.07240 · https://arxiv.org/abs/2402.02750 · https://arxiv.org/abs/2401.18079 · https://arxiv.org/abs/2510.09665
 
+### OpenAI Streaming, Multi-Peer Merging & Stateless Failover
+- OpenAI streaming guide: https://developers.openai.com/api/docs/guides/streaming-responses
+- OpenAI encrypted reasoning guide: https://developers.openai.com/api/docs/guides/reasoning
+- OpenAI Responses migration guide: https://developers.openai.com/api/docs/guides/migrate-to-responses.md
+- OpenAI OpenAPI spec (`832ebbf9`): https://github.com/openai/openai-openapi/blob/832ebbf92bf305bd6f508eb6d6a0ef6cb7165233/openapi.yaml
+- **Superfluid** (token-log failover): https://arxiv.org/abs/2611.17753
+- **UniTE / DeePEn / GaC / PackLLM / EVA** (logit/token ensembling): https://arxiv.org/abs/2410.03777 · https://arxiv.org/abs/2404.12715 · https://arxiv.org/abs/2406.12585 · https://arxiv.org/abs/2404.11531 · https://arxiv.org/abs/2404.09492
+- **Speculative Ensemble** & **50–60 ms RTT simulation**: https://arxiv.org/abs/2502.01662 · https://arxiv.org/abs/2511.21669
+- **DroidSpeak** (KV/internal reuse): https://arxiv.org/abs/2411.02820
+
 ### Privacy, Verification & Volunteer Compute
 - **Activation Inversion Attacks**: https://arxiv.org/abs/2503.09022 (IEEE S&P 2025) · https://arxiv.org/abs/2503.09291 (CCS 2025) · https://arxiv.org/abs/2602.16760
 - **PairLens (breaks linear obfuscation) & SpliTEE**: https://arxiv.org/abs/2612.24450 · https://arxiv.org/abs/2609.15039
@@ -545,3 +644,9 @@ Hardware: 2 laptops on **2 different ISPs** (ideally one Windows, one Linux), pl
 
 ### Build vs Reuse (§15)
 - https://github.com/Mesh-LLM/mesh-llm · https://github.com/enapt/SwarmLLM · https://github.com/mudler/LocalAI · https://github.com/ggml-org/llama.cpp · https://github.com/ikawrakow/ik_llama.cpp · https://github.com/exo-explore/exo · https://github.com/bigscience-workshop/petals · https://github.com/GradientHQ/parallax · https://github.com/Haidra-Org/AI-Horde · https://github.com/gpustack/gpustack · https://github.com/OpenCPIL/prima.cpp · https://github.com/b4rtaz/distributed-llama
+
+### Performance-Edge Follow-up (§18)
+- **Activation sparsity:** TEAL https://arxiv.org/abs/2408.14690 · LaRoSA https://arxiv.org/abs/2507.01299 · SpQt https://arxiv.org/abs/2511.04477 · TurboSparse https://arxiv.org/abs/2406.05955 · SGA-Sparse https://arxiv.org/abs/2611.11223 · WiSparse https://arxiv.org/abs/2602.14452 · llama.cpp PowerInfer draft PR https://github.com/ggml-org/llama.cpp/pull/4543 · Sieve prototype https://github.com/nirtuttnauer/ModelAnvil/pull/215
+- **Low-bit / QAT:** bitnet.cpp https://github.com/microsoft/BitNet · https://arxiv.org/abs/2410.16144 · Ternary Bonsai https://huggingface.co/prism-ml/Ternary-Bonsai-8B-gguf · Gemma 4 12B QAT https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf · Unsloth dynamic GGUF results https://unsloth.ai/docs/basics/dynamic-3.0-ggufs.md · llama.cpp KLD table https://github.com/ggml-org/llama.cpp/blob/master/tools/perplexity/README.md
+- **MTP heads:** llama.cpp PR #22673 https://github.com/ggml-org/llama.cpp/pull/22673 · DeepSeek V4 MTP PR #25784 https://github.com/ggml-org/llama.cpp/pull/25784 · Radeon 780M MTP https://github.com/ggml-org/llama.cpp/discussions/33416 · M4 Pro MTP https://github.com/ggml-org/llama.cpp/issues/35141 · RTX 4080 https://dev.to/rosgluk/qwen-36-27b-and-35b-mtp-vs-standard-on-16gb-gpu-42jd · RTX 3090 https://jeanfbrito.github.io/posts/dense-vs-moe-mtp-qwen3.6/ · EAGLE-3 on MLX https://github.com/ml-explore/mlx-lm/discussions/890
+- **MoE experts from SSD:** expert cache study https://arxiv.org/abs/2608.18261 · llama.cpp expert-streaming discussion https://github.com/ggml-org/llama.cpp/discussions/23324 · Hotset benchmarks https://hajjar-software.github.io/hotset/benchmarks.html · laptop NVMe review (PM9A1) https://www.ixbt.com/data/samsung-pm9a1-1tb-2tb-review.html · gpt-oss-20b on a 16 GB mini PC https://huggingface.co/blog/lighter-fluid/benchmarking-on-a-firebat-3-mini-pc
