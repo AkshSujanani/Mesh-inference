@@ -193,7 +193,46 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 
 ---
 
-## 11. Known Gaps / Still Unverified
+## 11. Can We Do What OpenAI Does, But Across Multiple Peers? (Streaming & State Blobs)
+
+A natural question: *OpenAI takes tokens, sends back a stream of "blobs" that your app interprets into text — can we route to **multiple** peers the same way?*
+
+**Short answer: Yes, if each peer handles a whole reply or an independent piece of one.** Merging **one reply word by word** from several home computers is possible, but slow. *(Nothing in this section has been measured on home internet yet.)*
+
+### What OpenAI actually sends and receives
+- **You send plain text, and the server turns it into tokens (verified).** Chat and Responses requests do not accept token IDs (only the older Completions and Embeddings endpoints do).
+- **You receive readable text events, not model internals (verified).** A typical streaming event is `response.output_text.delta`, carrying a small chunk of text. Audio and token probabilities are optional extras.
+- **There is one real opaque "blob": `encrypted_content` (verified).** It stores the model's hidden reasoning. Your app saves it and sends it back next turn; OpenAI decrypts it in memory and discards it, allowing stateless routing across servers. It only works within one model family.
+- **Sending token IDs adds no privacy.** Because the tokenizer is public, any peer can convert IDs straight back into text.
+
+### Five ways to stream from multiple peers
+
+| Pattern | Data per token, per peer | If one peer is slow | Tokenizer rule | Works on home internet? |
+|---|---|---|---|---|
+| **1. Whole requests to different peers** | ~4 B text (~220 B with streaming framing) | Delays only its own request | Any | **Yes — best start** |
+| **2. Subtasks or full answers, merged locally** | Same as #1 | Merge waits for slowest (unless you set a cutoff) | Any | **Yes, if pieces are independent** |
+| **3. Merging next-word probabilities** | **496,640 B** full; up to **384 B** top-64 | Delays *every single word* | Must match or be mapped | **Poor fit** |
+| **4. Peers drafting guesses for another to check** | Small | Delays every check | Normally shared | **No** for speeding up one reply (loses past ~50–60 ms RTT) |
+| **5. Streaming model internals (cache or layer outputs)** | ~16–20 KiB | Stalls the whole reply | Same model / close relative | **Only if a model won't fit one laptop** |
+
+- **Why #3 (word-by-word merging) is slow (estimate):** Ping dominates, not bandwidth. With 25 ms compute per word, the ceiling is roughly **18 / 9.5 / 5.7 tok/s** at 30 / 80 / 150 ms RTT. Waiting for the slowest of 4 peers cuts the 80 ms case to **~7.3 tok/s**. Sending full probabilities also needs **~40 Mbit/s upload per peer** at 10 tok/s.
+- **Privacy:** Peers see the prompt text in patterns #1–#4, and recover much of it from internals in #5. Encrypted computation (FHE/MPC) is still far too slow (7.8 s/token or worse).
+
+### Best idea to borrow from OpenAI: Client-held token log for failover
+OpenAI's big trick is that **the client holds the conversation state**, not the server. We can copy that for flaky home laptops:
+
+1. Peers stream back token IDs, and **your device appends them to its own log**.
+2. If a peer drops mid-reply, your device sends **the prompt + tokens received so far** to a backup peer running the **same model, tokenizer, and chat template**.
+3. The backup peer re-reads the conversation and continues.
+
+- **Size win (estimate):** 8,000 tokens is **~32 kB** as token IDs (**~13 ms** on 20 Mbit/s upload) vs **~216 MiB** for Qwen4's internal state (**~91 s**).
+- **Cost:** The backup peer must re-read those 8,000 tokens (**~27 s** at 300 tok/s prefill), so long chats pause briefly on failover.
+- **Prior art (verified):** [Superfluid](https://arxiv.org/abs/2611.17753) keeps the log on a head machine instead of the client; all 61 and 52 in-flight replies finished after a machine was killed in its two test runs (on the authors' own machines).
+- **When to encrypt/sign:** Only if the log is stored somewhere other than the client — and add a turn number so an old copy can't be replayed.
+
+---
+
+## 12. Known Gaps / Still Unverified
 
 - Same-city (`<=15 km`) cross-ISP home-to-home p50/p95/p99 RTT dataset (does not exist publicly — must self-measure).
 - Exact CGNAT vs IPv6 hole-punch breakdown in public measurement studies.
@@ -202,10 +241,12 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 - `Qwen4-Max` internal architecture beyond Alibaba's published `2.4T total / 71B active`.
 - GPU power caps, battery/thermal throttling APIs, Folding@home/Akash/Flower details, and AMD consumer confidential computing.
 - Second independent check on `Claude-Lead`'s redo of `research/scatter-gather-caps` (after OpenCode Worker #1 failed web search with HTTP 402).
+- Whether only OpenAI can decrypt its own `encrypted_content` items (implied by docs, not explicitly stated).
+- Qwen4 continuing a reply mid-stream on a second laptop, or loading another machine's saved state; real home-ISP measurements for any multi-peer merging pattern (next test: Superfluid fleet mode across 2 laptops on different ISPs, killing one mid-reply).
 
 ---
 
-## 12. References
+## 13. References
 
 ### Mesh-LLM & Runtime Engines
 - `Mesh-LLM/mesh-llm` (commit `1bb1f309`): https://github.com/Mesh-LLM/mesh-llm
@@ -274,6 +315,16 @@ Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's t
 - **SnailLoad Bufferbloat (USENIX Security 2024)**: https://www.usenix.org/system/files/usenixsecurity24-gast.pdf
 - **Wi-Fi Latency (RTINGS 2025/2026)**: https://www.rtings.com/router/learn/research/router-latency · https://www.rtings.com/router/learn/research/wireless-latency
 - **CacheGen / KIVI / KVQuant / LMCache**: https://arxiv.org/abs/2310.07240 · https://arxiv.org/abs/2402.02750 · https://arxiv.org/abs/2401.18079 · https://arxiv.org/abs/2510.09665
+
+### OpenAI Streaming, Multi-Peer Merging & Stateless Failover
+- OpenAI streaming guide: https://developers.openai.com/api/docs/guides/streaming-responses
+- OpenAI encrypted reasoning guide: https://developers.openai.com/api/docs/guides/reasoning
+- OpenAI Responses migration guide: https://developers.openai.com/api/docs/guides/migrate-to-responses.md
+- OpenAI OpenAPI spec (`832ebbf9`): https://github.com/openai/openai-openapi/blob/832ebbf92bf305bd6f508eb6d6a0ef6cb7165233/openapi.yaml
+- **Superfluid** (token-log failover): https://arxiv.org/abs/2611.17753
+- **UniTE / DeePEn / GaC / PackLLM / EVA** (logit/token ensembling): https://arxiv.org/abs/2410.03777 · https://arxiv.org/abs/2404.12715 · https://arxiv.org/abs/2406.12585 · https://arxiv.org/abs/2404.11531 · https://arxiv.org/abs/2404.09492
+- **Speculative Ensemble** & **50–60 ms RTT simulation**: https://arxiv.org/abs/2502.01662 · https://arxiv.org/abs/2511.21669
+- **DroidSpeak** (KV/internal reuse): https://arxiv.org/abs/2411.02820
 
 ### Privacy, Verification & Volunteer Compute
 - **Activation Inversion Attacks**: https://arxiv.org/abs/2503.09022 (IEEE S&P 2025) · https://arxiv.org/abs/2503.09291 (CCS 2025) · https://arxiv.org/abs/2602.16760
