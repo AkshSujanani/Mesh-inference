@@ -7,6 +7,7 @@
 ## Contents
 
 - [0. Conclusion — Read This First](#0-conclusion--read-this-first)
+- **Full evidence:** [findings/](findings/README.md) — every board finding (285 entries) by topic, with verification checks
 - **Part I — Core Architecture & Reality Checks**
   - [1. The Big Idea vs. The Simple Truth](#1-the-big-idea-vs-the-simple-truth)
   - [2. How Mesh-LLM & Skippy Work (Our Starting Point)](#2-how-mesh-llm--skippy-work-our-starting-point)
