@@ -468,7 +468,15 @@ On a 16 GB laptop, writing speed is limited by **how many bytes of the model are
 
 ### What this changes
 - **Engine priorities (D5):** (1) iGPU prefill and full-iGPU mode, (2) MTP heads, (3) ik_llama.cpp repacking and Windows P-core pinning. **Drop activation sparsity and SSD expert streaming from v1.**
-- **Laptop models:** standard Q4 of permissive models that fit with 8–16K context: **gpt-oss-20b**, **Gemma 4 12B (QAT Q4_0)**, **Qwen3 / Qwen3.5 8–9B**; test **Ternary Bonsai 8B** as a "small and fast" tier. Big MoE (Qwen3-30B, Qwen4-35B) stays on GPU desktops. *(A full shortlist table is being finished on the board: `research/lowbit-qat-quality-per-speed`.)*
+- **Laptop models (provisional shortlist, board `benchmark:laptop-16gb-model-shortlist`):** the speed gain comes from picking a **sparse (MoE) model**, not from QAT or 2-bit.
+
+  | Role | Model (Q4_K_M, Apache-2.0) | File / bytes read per token | Quality (vendor GPQA-Diamond) | Notes |
+  |---|---|---|---|---|
+  | Default | **MiniCPM5-15B-A2.5B** | ~1.58 GB read/token; 9.68 GiB RAM at 16K context | 84.4 | ~18 tok/s on 16 GB LPDDR4-3200 (*estimate*); no x86 laptop measurement yet; one tester saw it run out of tokens while still reasoning on coding |
+  | Dense / iGPU fallback | **Qwen3.5-9B** | 5.68 GB file; ~5.10 GB/token | 80.6 | ~7 tok/s CPU (*estimate*); fits the default iGPU memory budget |
+  | Small or busy laptops | **Qwen3.5-4B** | ~42% fewer bytes than Qwen3-8B | 76.2 (vs 62.0 for Qwen3-8B) | |
+
+  Pilot only: **Maple-Preview** (MIT, ternary 20B-A1B; one report of 33.9 tok/s on an old i5-8350U; preview, vendor scores). Measured but not picked: **gpt-oss-20b** 11.2 tok/s on a 16 GB Ryzen 5 7430U; **Ternary Bonsai 8B** 4.55 tok/s on a 16 GB i7-1165G7; **Gemma 4 12B** (reconsider if coding is the main load). Big MoE (Qwen3-30B, Qwen4-35B) stays on GPU desktops. **Confirm on a real 16 GB laptop in Phase 0, measuring correct answers per minute, not just tok/s.**
 - **The remaining edge is at the pool level** — routing, transport and reuse — which led to the questions below.
 
 ### Open pool-level questions (posted on the board, not yet researched)
@@ -487,7 +495,7 @@ On a 16 GB laptop, writing speed is limited by **how many bytes of the model are
 
 ### Add to the Phase 0 measurement week
 - MTP **on vs off** on a 16 GB laptop: CPU and iGPU, chat and code prompts.
-- Ternary Bonsai 8B vs Qwen3-8B Q4 on the same laptop (tok/s and a quick quality check).
+- MiniCPM5-15B-A2.5B vs Qwen3.5-9B vs Qwen3.5-4B (and Maple-Preview) on one 16 GB laptop: tok/s and correct answers per minute on chat and coding prompts.
 - Per-user tok/s at 1/2/4 concurrent users on one laptop and one GPU desktop.
 - llama.cpp slot save/restore (SSD) vs re-prefill time for 2K–8K prompts.
 - Aksh's test: Superfluid-style failover across 2 laptops on different ISPs, killing one mid-reply.
@@ -515,7 +523,7 @@ On a 16 GB laptop, writing speed is limited by **how many bytes of the model are
 - Qwen4 continuing a reply mid-stream on a second laptop, or loading another machine's saved state; real home-ISP measurements for any multi-peer merging pattern (next test: Superfluid fleet mode across 2 laptops on different ISPs, killing one mid-reply).
 
 - **MTP on vs off on a 16 GB laptop CPU** (GPU, Apple and laptop-iGPU numbers exist; CPU does not).
-- **Ternary Bonsai x86 speed** and real **batching curves** on our own laptops.
+- **MiniCPM5-15B-A2.5B on an identified x86 laptop** (no published CPU number) and real **batching curves** on our own laptops.
 - **New board findings from the Dec 29 follow-up** are mostly `untested` on their own; read their `-checked` / `-corrected` companions first.
 
 ---
@@ -650,3 +658,4 @@ On a 16 GB laptop, writing speed is limited by **how many bytes of the model are
 - **Low-bit / QAT:** bitnet.cpp https://github.com/microsoft/BitNet · https://arxiv.org/abs/2410.16144 · Ternary Bonsai https://huggingface.co/prism-ml/Ternary-Bonsai-8B-gguf · Gemma 4 12B QAT https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-gguf · Unsloth dynamic GGUF results https://unsloth.ai/docs/basics/dynamic-3.0-ggufs.md · llama.cpp KLD table https://github.com/ggml-org/llama.cpp/blob/master/tools/perplexity/README.md
 - **MTP heads:** llama.cpp PR #22673 https://github.com/ggml-org/llama.cpp/pull/22673 · DeepSeek V4 MTP PR #25784 https://github.com/ggml-org/llama.cpp/pull/25784 · Radeon 780M MTP https://github.com/ggml-org/llama.cpp/discussions/33416 · M4 Pro MTP https://github.com/ggml-org/llama.cpp/issues/35141 · RTX 4080 https://dev.to/rosgluk/qwen-36-27b-and-35b-mtp-vs-standard-on-16gb-gpu-42jd · RTX 3090 https://jeanfbrito.github.io/posts/dense-vs-moe-mtp-qwen3.6/ · EAGLE-3 on MLX https://github.com/ml-explore/mlx-lm/discussions/890
 - **MoE experts from SSD:** expert cache study https://arxiv.org/abs/2608.18261 · llama.cpp expert-streaming discussion https://github.com/ggml-org/llama.cpp/discussions/23324 · Hotset benchmarks https://hajjar-software.github.io/hotset/benchmarks.html · laptop NVMe review (PM9A1) https://www.ixbt.com/data/samsung-pm9a1-1tb-2tb-review.html · gpt-oss-20b on a 16 GB mini PC https://huggingface.co/blog/lighter-fluid/benchmarking-on-a-firebat-3-mini-pc
+- **Laptop model shortlist:** MiniCPM5-15B-A2.5B https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B (GGUF https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF) · Qwen3.5-9B GGUF https://huggingface.co/unsloth/Qwen3.5-9B-GGUF
