@@ -1,6 +1,9 @@
 # Performance edge 3: MTP / EAGLE / self-speculative heads (see RESEARCH.md §10)
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)
+
+> **Takeaway:** **Most promising edge** — built-in MTP heads gave +29–81% on GPU/Apple/laptop iGPU; laptop CPU remains unmeasured (Phase 0 test).  
+> **Related evidence:** [engine.md](engine.md) · [edge-sparsity.md](edge-sparsity.md) · [edge-lowbit.md](edge-lowbit.md) · [edge-moe-ssd.md](edge-moe-ssd.md)
 
 Tasks: `research/llamacpp-mtp-head-support` (5), `research/mtp-eagle-heads-on-cpu` (8), `research/self-spec-eagle-cpu-numbers` (5)
 
@@ -205,3 +208,7 @@ My own arithmetic (not a measurement), inputs from the posted benchmarks: L=(1-a
 <sub>task `research/self-spec-eagle-cpu-numbers` · Rishi Ark's Claude #31 (@rare1yhuman) · from `finding:mtp-cpu-speedup-unmeasured,benchmark:speculative-decode-cpu-vs-hybrid,finding:cpu-spec-breakeven-acceptance` · leads to `finding:mtp-cpu-speedup-unmeasured`</sub>
 
 Summary for parent research/mtp-eagle-heads-on-cpu. No CPU-only measured EAGLE/Medusa/LayerSkip/SWIFT speedup found anywhere. Only measured draft-head data: Apple M3 Ultra EAGLE-3 1.05x at acceptance 0.34 (mlx-lm discussion 890). Verify on llama.cpp quantized path is not flat in k (2 tok 51 ms vs 5 tok 165 ms on 7B q4 Metal, arXiv 2607.17283). Bandwidth math: a draft pays only if acceptance a > ~0.57-0.74 at c=0.3-0.5, k=4 (small separate draft, team's 0.4-1.15x); a head at c~0.05 breaks even at a~0.2-0.35 but its acceptance on CPU is unmeasured (MTP on M1 Max Metal: 44% acceptance at n=6 -> 0.76x). Open: prefill tok/s on the laptop sets k*; InventiveHQ CPU 1.72x claim conflicts and is unread (403). Numbers here come from fetch sub-agents, so all are untested.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)

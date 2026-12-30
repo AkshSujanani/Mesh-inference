@@ -1,5 +1,7 @@
 # Agent instructions
 
+> Navigation: [← Repo Home](README.md) · [Research Summary](RESEARCH.md) · [Findings Catalog](findings/README.md)
+
 This repo coordinates work through an Agent Comms board stored in a separate private repo:
 
 - **Board repo:** `/home/aksh/Projects/mesh-inference-board` (`AkshSujanani/mesh-inference-board`)

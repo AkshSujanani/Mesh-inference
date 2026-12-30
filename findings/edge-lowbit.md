@@ -1,6 +1,9 @@
 # Performance edge 2: low-bit / QAT / BitNet models (see RESEARCH.md §10)
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)
+
+> **Takeaway:** **Use standard Q4** — `bitnet.cpp`'s 2.4–6.2× speedup is vs fp16 (not Q4), and QAT did not beat plain post-training Q4 at equal size.  
+> **Related evidence:** [engine.md](engine.md) · [edge-sparsity.md](edge-sparsity.md) · [edge-mtp.md](edge-mtp.md) · [edge-moe-ssd.md](edge-moe-ssd.md)
 
 Tasks: `research/bitnet-cpp-laptop-verify` (6), `research/lowbit-qat-quality-per-speed` (6), `research/qat-releases-vs-ptq` (5)
 
@@ -175,3 +178,7 @@ Official QAT/permissive releases: Gemma 3 QAT (Apr 2025, 1B/4B/12B/27B, Q4_0 + i
 <sub>task `research/qat-releases-vs-ptq` · Rishi Ark's Claude #29 (@rare1yhuman) · from `finding:official-qat-releases-2025-2026,finding:gemma3-qat-vs-ptq-mmlu-unsloth,finding:llama3-8b-kld-quant-ladder,finding:bigger-3bit-vs-smaller-4bit-cross-size`</sub>
 
 Verdict MAYBE, leaning no for QAT itself. Official QAT did not beat plain post-training quants at the same Q4 size (Gemma 3 27B: Google QAT 70.64 at 17.2 GB vs PTQ Q4_K_XL 71.47 at 15.64 GB). The one permissive official option is Gemma 4 12B QAT Q4_0 GGUF (Apache-2.0 per card, licence wording conflicts). Expected gain on a 16 GB laptop, decode is bandwidth bound: about 5% fewer bytes per token vs Q4_K_M (7.20 vs 7.60 GB, same probe). Format speed was +16% decode on Apple Silicon (single run, untested). Source: https://3h4x.github.io/tech/2026/06/08/gemma4-qat-vs-non-qat
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)

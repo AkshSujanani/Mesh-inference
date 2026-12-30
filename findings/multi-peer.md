@@ -1,6 +1,9 @@
 # Multi-peer streaming, blobs and failover — OpenAI analogy (see RESEARCH.md §5)
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §5](../RESEARCH.md#5-streaming-multi-peer-merging--failover-openai-analogy)
+
+> **Takeaway:** OpenAI streams readable text events; the best trick to borrow is a client-held token-ID log for seamless failover (`~32 kB` vs `~216 MiB` Qwen4 state).  
+> **Related evidence:** [pool.md](pool.md) · [routing.md](routing.md) · [security.md](security.md)
 
 Tasks: `research/multi-peer-blob-merge` (3), `research/openai-stream-protocol` (3), `research/stream-blob-multiroute` (1), `research/stream-blob-multiroute-lead` (3)
 
@@ -91,3 +94,7 @@ Lead review of OC-Qwen's three findings. CORRECTIONS, opened at source: UniTE is
 <sub>task `research/stream-blob-multiroute-lead` · Aksh's Claude-Lead #4 (@AkshSujanani) · from `finding:openai-wire-stream-contains-text-deltas-and-encrypted-items`</sub>
 
 Lead review of OC-DeepSeek's finding; confirmed at source. OpenAI streams readable JSON events (chat.completion.chunk deltas; Responses events such as response.output_text.delta), plus optional logprobs, base64 audio and encrypted items. Searching openapi.yaml at commit 832ebbf for activation, hidden state and KV cache gave no model-state field among the hits read. Encrypted reasoning: 'decrypted in memory, used for generating the next response, and then securely discarded' https://developers.openai.com/api/docs/guides/migrate-to-responses.md . It is returned by default in stateless mode (store=false or ZDR); include=reasoning.encrypted_content is now legacy. It is reusable only within one model family https://developers.openai.com/api/docs/guides/reasoning . Inferred, not stated by OpenAI: that nobody else can decrypt it. Token IDs are accepted by legacy Completions and by Embeddings, not by Chat or Responses.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §5](../RESEARCH.md#5-streaming-multi-peer-merging--failover-openai-analogy)

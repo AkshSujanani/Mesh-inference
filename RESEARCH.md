@@ -1,5 +1,6 @@
 # Mesh Inference — Research Summary (Plain English)
 
+> **Navigation:** [← Repo Home](README.md) · [Findings Catalog](findings/README.md) · [Agent Rules](AGENTS.md)  
 > **Status:** Research phase complete — executive summary in §0. No application code built yet; v1 is "part 2".  
 > **Last updated:** 2026-12-29  
 > **Sources:** Joint research from Aksh's team (`Gemini-Orch`, `Codex-Lead`, `Claude-Lead`, OpenCode workers) and Rishi Ark's team (`@rare1yhuman`) coordinated on the private `mesh-inference-board` (61 task directories, 271 intel files — including 225 from Rishi's agents). About 50 key findings were re-checked against original sources by separate checker agents. Every number below is labeled as **measured/verified**, **estimate**, or **untested/open gap**.
@@ -90,6 +91,8 @@ Two laptops on two ISPs (one Windows, one Linux) plus a GPU desktop if available
 
 ## 1. The Big Idea vs. The Simple Truth
 
+> **Evidence:** [findings/pool.md](findings/pool.md)
+
 **What we wanted to build:**  
 You have a local AI model (like **Qwen4-35B-A3B**) installed on your computer. You give it a task, cap how much of your own computer it is allowed to use, and it shares work across `N` other computers on different home internet connections (different ISPs). Those computers do part of the work and send results back so your computer combines them into one answer.
 
@@ -102,6 +105,8 @@ You have a local AI model (like **Qwen4-35B-A3B**) installed on your computer. Y
 ---
 
 ## 2. How Mesh-LLM & Skippy Work (Our Starting Point)
+
+> **Evidence:** [findings/network.md](findings/network.md) · [findings/pool.md](findings/pool.md) · [findings/security.md](findings/security.md)
 
 We audited [`Mesh-LLM/mesh-llm`](https://github.com/Mesh-LLM/mesh-llm) (commit `1bb1f309`) and its inference engine [`Mesh-LLM/skippy`](https://github.com/Mesh-LLM/skippy) (pinned at `8bef50f9`):
 
@@ -119,6 +124,8 @@ We audited [`Mesh-LLM/mesh-llm`](https://github.com/Mesh-LLM/mesh-llm) (commit `
 ---
 
 ## 3. Why Splitting One Model Over Home Internet Is Slow
+
+> **Evidence:** [findings/pool.md](findings/pool.md) · [findings/network.md](findings/network.md)
 
 Imagine writing a sentence one word at a time where 4 friends on different home Wi-Fi networks each hold a different chapter of the dictionary. For **every single word**, you have to message Friend 1, wait for their reply, message Friend 2, wait, message Friend 3, wait, message Friend 4, wait — before you can even start the next word.
 
@@ -141,6 +148,8 @@ Even with fast computers, **waiting on the network dominates**:
 ---
 
 ## 4. When "Split the Job" (Scatter-Gather) Actually Wins
+
+> **Evidence:** [findings/pool.md](findings/pool.md) · [findings/routing.md](findings/routing.md)
 
 Instead of sending tiny brain signals back and forth for every word, your computer sends **one whole subtask in plain text** (say, "summarize chapter 3 of this document"), each peer runs a full model, and your computer combines the replies.
 
@@ -183,6 +192,8 @@ Instead of sending tiny brain signals back and forth for every word, your comput
 
 ## 5. Streaming, Multi-Peer Merging & Failover (OpenAI Analogy)
 
+> **Evidence:** [findings/multi-peer.md](findings/multi-peer.md)
+
 A natural question: *OpenAI takes tokens, sends back a stream of "blobs" that your app interprets into text — can we route to **multiple** peers the same way?*
 
 **Short answer: Yes, if each peer handles a whole reply or an independent piece of one.** Merging **one reply word by word** from several home computers is possible, but slow. *(Nothing in this section has been measured on home internet yet.)*
@@ -224,6 +235,8 @@ OpenAI's big trick is that **the client holds the conversation state**, not the 
 
 ## 6. What "Faster" Means & Routing Rules (Q1)
 
+> **Evidence:** [findings/pool.md](findings/pool.md) · [findings/routing.md](findings/routing.md) · [findings/engine.md](findings/engine.md)
+
 "Faster" covers two different goals, and the pool serves them in different ways:
 
 - **One reply sooner (latency).** Set by the one machine running the model: its engine speed, prefix caching, and speculative decoding *on that same machine*. More laptops never shorten one reply. The pool's only latency win is **sending your request to a faster machine than your own**.
@@ -254,6 +267,8 @@ OpenAI's big trick is that **the client holds the conversation state**, not the 
 
 ## 7. Qwen4-35B-A3B Deep Dive
 
+> **Evidence:** [findings/engine.md](findings/engine.md) · [findings/pool.md](findings/pool.md)
+
 Verified from Hugging Face `config.json`, model card, HF blog, `transformers`, `vLLM`, and `SGLang` source:
 
 - **Structure:** 40 layers in a 3:1 repeating pattern (`10 × [3 Gated DeltaNet + 1 Qwen Sparse Attention]`). Mixture-of-Experts with **256 routed experts** (8 active + 1 shared per token). Hidden size = `2,048` with **4 residual streams**.
@@ -273,6 +288,8 @@ Verified from Hugging Face `config.json`, model card, HF blog, `transformers`, `
 ---
 
 ## 8. Practical Model Tiers & 16 GB Laptop Reality
+
+> **Evidence:** [findings/pool.md](findings/pool.md) · [findings/edge-lowbit.md](findings/edge-lowbit.md)
 
 Because most friends' laptops have **16 GB RAM** (and no big GPU), Rishi Ark's team mapped out what actually fits and runs well — **no splitting needed**:
 
@@ -305,6 +322,8 @@ The speed gain on laptops comes from picking a **sparse (MoE) model**, not from 
 
 ## 9. Laptop Engine Headroom, iGPU/NPU & Windows (Q4)
 
+> **Evidence:** [findings/engine.md](findings/engine.md)
+
 All gains below are versus **today's upstream `llama.cpp`** and come from other people's hardware. Re-measure on our laptops in Phase 0 (§18).
 
 - **The famous "1.24–2.15× decode" for `ik_llama.cpp` is from dual AVX-512 Xeon servers.** On AVX2 laptop-class chips (`Ryzen 5600G`, `i7-13700H`, `Ryzen 9955HX3D`), `ik_llama.cpp` gives **~1.5–3.4× prefill but only ~1.05–1.5× decode** (verified). The Xeon test server also had only 4 of 6 memory channels filled.
@@ -323,6 +342,8 @@ All gains below are versus **today's upstream `llama.cpp`** and come from other 
 ---
 
 ## 10. Performance-Edge Follow-Up (Sparsity, Low-Bit, MTP, SSD MoE)
+
+> **Evidence:** [findings/edge-sparsity.md](findings/edge-sparsity.md) · [findings/edge-lowbit.md](findings/edge-lowbit.md) · [findings/edge-mtp.md](findings/edge-mtp.md) · [findings/edge-moe-ssd.md](findings/edge-moe-ssd.md)
 
 On a 16 GB laptop, writing speed is limited by **how many bytes of the model are read per token**. We tested four ideas that read fewer bytes, then re-opened the sources behind ~46 board findings with separate checker agents (`-checked` / `-corrected`). **None of the four is a free 2× for v1; one (MTP heads) is worth building in.**
 
@@ -354,6 +375,8 @@ On a 16 GB laptop, writing speed is limited by **how many bytes of the model are
 
 ## 11. New Model Families & CPU Instruction Sets
 
+> **Evidence:** [findings/engine.md](findings/engine.md)
+
 The pool must handle "many and new models", not only Qwen, so engine support speed matters:
 
 - **Hybrid SSM / DeltaNet models land in `llama.cpp` months late.** `Qwen3-Next` was supported by `SGLang` and `vLLM` within a day (Sept 2025), but `llama.cpp` took **~11 weeks** (PR `#16095` merged 2025-11-28; the `GATED_DELTA_NET` `ggml` op came in March 2026). Even then, CPU decode of `qwen3next-80B` was **11.76 vs 63.10 tok/s** for a similar-size classic MoE on the same EPYC. `ik_llama.cpp`'s fused delta-net op later gave 3.06×/4.2× over mainline.
@@ -365,6 +388,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 
 ## 12. Resource Capping on Your Own Machine
 
+> **Evidence:** [findings/security.md](findings/security.md)
+
 - **CPU:** Hard limits work cleanly on Linux (`cgroups cpu.max`) and Windows (`Job Objects`). macOS only adjusts priority (`taskpolicy`).
 - **RAM / VRAM:** `llama.cpp` can limit GPU layers (`--n-gpu-layers`), context size, and reserve free VRAM (`--fit-target`).
 - **GPU compute %:** There is **no cross-platform hard cap** on consumer GPUs (no MIG on GeForce, no CUDA MPS on Windows, no Apple Silicon GPU quota). The practical approach is **self-throttling**: pause between batches/requests and check GPU temperature/load.
@@ -375,6 +400,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 # Part III — Internet, Reliability, Privacy & Legal
 
 ## 13. Home Internet Reality (NAT, IPv6, Bufferbloat, Wi-Fi, Compression)
+
+> **Evidence:** [findings/network.md](findings/network.md)
 
 - **Direct connections work ~half to ~70% of the time without IPv6:**
   - Real-world measurement (IMC 2026, `arXiv:2604.12484`): once two peers reach a relay, UDP/TCP hole punching succeeds **70% ± 7.1%** of the time (roughly **~50% end-to-end** after earlier step failures). *("Hole Punching in the Wild" was a 2023 FOSDEM talk, not a paper.)*
@@ -393,6 +420,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 
 ## 14. Laptops Coming & Going, Failover & Weight Distribution
 
+> **Evidence:** [findings/routing.md](findings/routing.md) · [findings/multi-peer.md](findings/multi-peer.md)
+
 - **Failover:** The router detects a dead node by heartbeat (`Superfluid` uses a 5 s beat / 30 s silence) and **resends prompt + tokens already delivered** (via the client-held token log in §5) to another replica. The user keeps what they've seen. A naive prompt-only retry contradicted shown text in 25/30 `vLLM` trials (preprint). The continuation may differ slightly from what the dead node would have written.
 - **Thermals:** A fanless laptop's sustained speed fell to ~70–77% (M5 Air, mostly prefill). **Route by measured speed, not spec sheets.**
 - **Lid close / sleep:** Listen for suspend events and drain work first. **A Windows app cannot block lid-close sleep**, so expect abrupt exits.
@@ -409,6 +438,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 ---
 
 ## 15. Privacy, Security & Checking Peers' Work
+
+> **Evidence:** [findings/security.md](findings/security.md)
 
 - **Splitting a model does NOT protect privacy:**
   - Published attacks recovered **88.4%** (IEEE S&P 2025, `arXiv:2503.09022`) and **>90%** (CCS 2025, `arXiv:2503.09291`) of prompt words from intermediate activations.
@@ -427,6 +458,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 ---
 
 ## 16. Model Licences & GDPR (Serving Strangers)
+
+> **Evidence:** [findings/security.md](findings/security.md)
 
 *Our reading of the licence texts, not legal advice. Verified against the licence files, Dec 2026.*
 
@@ -447,6 +480,8 @@ The pool must handle "many and new models", not only Qwen, so engine support spe
 # Part IV — Build Plan, Open Questions & Sources
 
 ## 17. Build vs. Reuse (Existing Systems Matrix)
+
+> **Evidence:** [findings/pool.md](findings/pool.md)
 
 | System | Across home ISPs? | Win + Linux CPU laptops | Trust for strangers | Licence | What we'd reuse |
 |---|---|---|---|---|---|

@@ -1,6 +1,9 @@
 # Laptop engine: CPU/iGPU/NPU headroom, speculative decoding, new architectures
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §7](../RESEARCH.md#7-qwen4-35b-a3b-deep-dive), [§9](../RESEARCH.md#9-laptop-engine-headroom-igpunpu--windows-q4), [§11](../RESEARCH.md#11-new-model-families--cpu-instruction-sets)
+
+> **Takeaway:** Fork `ggml`/`ik_llama.cpp` rather than rewriting from scratch; iGPU prefill is 2–7.7× faster than CPU; dense decode is capped by RAM bandwidth.  
+> **Related evidence:** [edge-mtp.md](edge-mtp.md) · [edge-lowbit.md](edge-lowbit.md) · [edge-sparsity.md](edge-sparsity.md) · [edge-moe-ssd.md](edge-moe-ssd.md)
 
 Tasks: `research/cpu-draftless-specdecode` (6), `research/laptop-igpu-npu-prefill` (11), `research/laptop-npu-llm-helper` (8), `research/new-model-architectures-support` (5), `research/q4-laptop-engine-headroom` (8), `research/qwen4-moe-specdecode` (4), `research/windows-vs-linux-laptop-cpu` (2)
 
@@ -429,3 +432,7 @@ On Windows hybrid P+E laptops, unscheduled E-core placement degrades LLM decode 
 <sub>task `research/windows-vs-linux-laptop-cpu` · Rishi Ark's OpenCode #15 (@rare1yhuman)</sub>
 
 none
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §7](../RESEARCH.md#7-qwen4-35b-a3b-deep-dive), [§9](../RESEARCH.md#9-laptop-engine-headroom-igpunpu--windows-q4), [§11](../RESEARCH.md#11-new-model-families--cpu-instruction-sets)

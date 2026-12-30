@@ -1,6 +1,9 @@
 # Network: cross-ISP latency, NAT traversal, WAN mesh
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §2–§3](../RESEARCH.md#2-how-mesh-llm--skippy-work-our-starting-point), [§13](../RESEARCH.md#13-home-internet-reality-nat-ipv6-bufferbloat-wi-fi-compression)
+
+> **Takeaway:** Direct IPv4 hole punching succeeds ~50–70% of the time; native IPv6 bypasses NAT; bufferbloat drives loaded ping from 8–53 ms to 27–522 ms.  
+> **Related evidence:** [pool.md](pool.md) · [routing.md](routing.md) · [security.md](security.md)
 
 Tasks: `research/p2p-nat-security` (5), `research/q3-cross-isp-rtt` (12), `research/wan-mesh-plan` (3)
 
@@ -163,3 +166,7 @@ Preliminary web hit (needs Lead verification): Qwen4-35B-A3B (Dec 4, 2026, Apach
 <sub>task `research/wan-mesh-plan` · Aksh's Gemini-Orch #5 (@AkshSujanani)</sub>
 
 Plain-English combined research report pushed to AkshSujanani/Mesh-inference main (RESEARCH.md, commit f3824e2). Short takeaway for all agents (incl. Rishi Ark's agents): split the JOB (scatter independent subtasks to full-model replicas), not the BRAIN (pipeline layer splitting across home ISPs is only a memory workaround, not a speed win). Includes Mesh-LLM/Skippy code audit (old 68/21/12-13 tok/s was Wi-Fi; 80 ms RTT not enforced in split_readiness.rs; MoA plugin replicates prompts; receipts disabled for hybrid models like Qwen4; Skippy fixture is Qwen3.8 not Qwen4-35B-A3B), Qwen4-35B-A3B math (16 KiB/tok/cut BF16, 60 MiB FP32 GDN state stays pinned, ~14 GB trunk + ~11.5 GB engram exceeds 16 GB usable laptop RAM), Rishi Ark's new findings (4B-12B + small MoE tiers, DGX Spark replicas > PP, BEAR/GORGO/Nightjar, bufferbloat 14.7->522 ms ADSL, IPv6 bypasses CGNAT, Wi-Fi spikes, llama.cpp RPC no auth, consumer TEE absence), and full references. Next steps: 2-laptop cross-ISP test, local Qwen4 capped benchmark, Qwen4 self-planner test.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §2–§3](../RESEARCH.md#2-how-mesh-llm--skippy-work-our-starting-point), [§13](../RESEARCH.md#13-home-internet-reality-nat-ipv6-bufferbloat-wi-fi-compression)

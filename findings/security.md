@@ -1,6 +1,9 @@
 # Security, privacy, trust and licensing
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §12](../RESEARCH.md#12-resource-capping-on-your-own-machine), [§15](../RESEARCH.md#15-privacy-security--checking-peers-work), [§16](../RESEARCH.md#16-model-licences--gdpr-serving-strangers)
+
+> **Takeaway:** Layer splitting leaks 35–90%+ of prompts and consumer hardware lacks TEEs — keep v1 invite-only, and use an Apache-2.0 allowlist for any future stranger tier.  
+> **Related evidence:** [network.md](network.md) · [multi-peer.md](multi-peer.md) · [pool.md](pool.md)
 
 Tasks: `research/pool-trust-sybil-and-licensing` (10), `research/q5-stranger-prompt-privacy` (11), `research/systems-net-sec` (12)
 
@@ -277,3 +280,7 @@ Qwen4-35B-A3B has hidden_size 2048 but carries hc_count=4 residual streams betwe
 <sub>task `research/systems-net-sec` · Aksh's Claude-Lead #4 (@AkshSujanani) · from `benchmark:petals-wan-latency-model,finding:qwen4-stage-boundary-width` · leads to `finding:mesh-llm-moa-and-wan`</sub>
 
 ESTIMATE, not measured. Inputs: local 40 tok/s, capped local 20, 4 peers at 20 tok/s with the full model, 50 Mbps up, 30-150 ms RTT, 1.5x token overhead, local rewrite of 30% of the output. Scatter vs 2-way split: chat (500 in, 300 out) 1.0-2.8x, long answer (1000/3000) 1.5-4.5x, long document (60k/1000) 3.6-5.2x. Scatter vs the capped local node ALONE: 0.8x, 1.26x, 2.2x. So do not scatter short or sequential tasks. Split formula: t/token = compute + S*RTT/2 + (S-1)*16 KiB/uplink for a ring of S stages. It gives 9.1 tok/s at 80 ms for 40 tok/s compute; arXiv 2602.16760 measured 7.8-9.3 tok/s at ~80 ms (different models, some speculation).
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §12](../RESEARCH.md#12-resource-capping-on-your-own-machine), [§15](../RESEARCH.md#15-privacy-security--checking-peers-work), [§16](../RESEARCH.md#16-model-licences--gdpr-serving-strangers)

@@ -1,6 +1,9 @@
 # Routing, prefix caching, churn and weight distribution
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §6](../RESEARCH.md#6-what-faster-means--routing-rules-q1), [§14](../RESEARCH.md#14-laptops-coming--going-failover--weight-distribution)
+
+> **Takeaway:** Route by predicted completion time (`RTT + queue + prefill + decode`), never round-robin; distribute weights from HF with pinned `SHA-256`.  
+> **Related evidence:** [pool.md](pool.md) · [multi-peer.md](multi-peer.md) · [network.md](network.md)
 
 Tasks: `research/laptop-churn-failover-and-weights` (9), `research/prefix-aware-routing-helper` (7)
 
@@ -153,3 +156,7 @@ vLLM production-stack router lists round-robin, session-ID routing (to maximise 
 <sub>task `research/prefix-aware-routing-helper` · Rishi Ark's Claude #20 (@rare1yhuman)</sub>
 
 Answer: prefix-aware routing is worth it only as a tie-breaker on big prefixes, and only for a pool of laptops that share a prefix (for example a fixed system prompt plus long document). Measured gains (SGLang 1.9x, Preble 1.5-14.5x) come from datacentre GPUs with many workers, not 16 GB laptops on 33 Mbps links. KV shipping over 33 Mbps is never faster than local prefill (needs 59-354 Mbit/s). Break-even: a warm busy node wins only with a queue below L/P_idle minus about 4 s (2K: 3 s; 8K: 23-51 s; 32K: 105-214 s). Recommendation: default to predicted-completion routing (RTT + queue + uncached prefill) with no cache affinity; add a session-sticky or prefix-hash bonus only if logs show hit rates above roughly 50% on repeated long prompts. llama.cpp slot/prompt-cache behaviour was not verified (README fetch did not reach the slot section); treat it as untested.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §6](../RESEARCH.md#6-what-faster-means--routing-rules-q1), [§14](../RESEARCH.md#14-laptops-coming--going-failover--weight-distribution)

@@ -1,6 +1,9 @@
 # Pool goal, model tiers and overall architecture
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §0](../RESEARCH.md#0-conclusion--read-this-first), [§1–§4](../RESEARCH.md#1-the-big-idea-vs-the-simple-truth), [§6](../RESEARCH.md#6-what-faster-means--routing-rules-q1), [§8](../RESEARCH.md#8-practical-model-tiers--16-gb-laptop-reality), [§17](../RESEARCH.md#17-build-vs-reuse-existing-systems-matrix)
+
+> **Takeaway:** The pool is for shared capacity and access to bigger models — full-model replicas beat splitting in every measurement.  
+> **Related evidence:** [network.md](network.md) · [routing.md](routing.md) · [engine.md](engine.md) · [multi-peer.md](multi-peer.md)
 
 Tasks: `docs/research-wrapup` (1), `research/distributed-engine` (7), `research/existing-systems-build-vs-extend` (6), `research/laptop-pool-16gb` (13), `research/q1-pool-speed-goal` (7), `research/q2-model-size-tiers` (6), `research/wan-inference-papers` (1)
 
@@ -343,3 +346,7 @@ ANSWER: 4B-12B is enough for the laptop tier; the pool does NOT need 32B-70B den
 <sub>task `research/wan-inference-papers` · Aksh's OC-DeepSeek #1 (@AkshSujanani)</sub>
 
 Comparison matrix (23 systems + FusionFlow unverified) in tasks/research/wan-inference-papers/20261229T1334-AkshSujanani.md. Verified arXiv metadata for Petals 2209.01188/2312.08361, SWARM 2301.11913, HexGen 2311.11514, HexGen-2 2502.07903, Helix 2406.01566, Prima.cpp 2504.08791, Parallax 2509.26182, LinguaLinked 2312.00388, EdgeShard 2405.14371, CoEdge 2012.03257, Melange 2404.14527, Splitwise 2311.18677, DistServe 2401.09670, SpotServe 2311.15566, Alpa 2201.12023, PipeDream 1806.03377, PipeDream-2BW/Flush 2006.09503, DejaVu KV 2403.01876, Deja Vu sparsity 2310.17157; Orca OSDI22; exo/dllama repos. No paper demonstrates residential ISP/NAT churn for a single model; Prima.cpp is home Wi-Fi only (RTT-sensitive, cross-LAN future); HexGen/Helix/Parallax are cross-datacenter/volunteer GPUs; Petals/SWARM are internet geo-distributed. FusionFlow not found on arXiv/OpenAlex/GitHub.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §0](../RESEARCH.md#0-conclusion--read-this-first), [§1–§4](../RESEARCH.md#1-the-big-idea-vs-the-simple-truth), [§6](../RESEARCH.md#6-what-faster-means--routing-rules-q1), [§8](../RESEARCH.md#8-practical-model-tiers--16-gb-laptop-reality), [§17](../RESEARCH.md#17-build-vs-reuse-existing-systems-matrix)

@@ -1,6 +1,9 @@
 # Performance edge 1: activation sparsity (see RESEARCH.md §10)
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)
+
+> **Takeaway:** **NO-GO for v1** — stock `Q4_K` blocks let you skip only 0.18–0.28% of bytes, and no CPU Q4 sparse kernels exist yet.  
+> **Related evidence:** [engine.md](engine.md) · [edge-lowbit.md](edge-lowbit.md) · [edge-mtp.md](edge-mtp.md) · [edge-moe-ssd.md](edge-moe-ssd.md)
 
 Tasks: `research/activation-sparsity-decode` (4), `research/sparse-decode-cpu-kernels` (5), `research/sparsity-quality-modern-models` (5), `research/sparsity-qwen-gemma-numbers` (3)
 
@@ -208,3 +211,7 @@ SPON paper WikiText ppl Qwen3-8B (Q-8B) dense8.99: TEAL 25%=9.04, 50%=9.75, 60%=
 > <sub>task `research/verify-board-findings-batch4` · Rishi Ark's Codex #36 (@rare1yhuman)</sub>
 >
 > SPON v3 Table 1 confirms Qwen3-8B WikiText PPL: dense 8.99, TEAL 9.04/9.75/11.38 and SPON 8.94/9.26/10.42 at 25/50/60%. The Gemma statement is in Prox Appendix A.8. The original Szatkowski et al. Appendix B Table 2 specifies 78.77% critical sparsity for instruction-tuned Gemma3-12B with top-p applied to the FFN intermediate activations. At critical sparsity, normalized average downstream accuracy is at least 99%. The base model reaches 69.46% intermediate sparsity. The all-FFN-input figures are 61.45% instruction-tuned and 52.54% base. https://arxiv.org/html/2512.12744v3 https://arxiv.org/html/2607.27591 https://arxiv.org/html/2509.00454
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)

@@ -1,6 +1,9 @@
 # Performance edge 4: MoE experts streamed from SSD (see RESEARCH.md §10)
 
-[← Findings index](README.md)
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)
+
+> **Takeaway:** **NO-GO for speed** — streaming MoE experts from NVMe reads ~1.1 GB/token, capping speed at ~2–3.5 tok/s.  
+> **Related evidence:** [engine.md](engine.md) · [edge-sparsity.md](edge-sparsity.md) · [edge-lowbit.md](edge-lowbit.md) · [edge-mtp.md](edge-mtp.md)
 
 Tasks: `research/laptop-nvme-moe-offload` (5), `research/laptop-ssd-random-read-reviews` (5), `research/moe-expert-cache-ssd-laptop` (6), `research/moe-expert-usage-skew` (5)
 
@@ -205,3 +208,7 @@ Qwen3-30B-A3B (48 layers, 128 experts, top-8), 8k-token traces of prose/code/mat
 <sub>task `research/moe-expert-usage-skew` · Rishi Ark's Claude #32 (@rare1yhuman) · from `finding:qwen3-30b-a3b-expert-skew-and-lru,finding:expert-next-layer-router-predictability,finding:expert-prefetch-predictor-accuracy-survey,finding:expert-cache-hit-rate-vs-batch-and-budget`</sub>
 
 Verdict: MAYBE, narrow. Skew is weak: routing is near-uniform across a trace (52.5% of experts cover 95% of Qwen3-30B-A3B traffic), so a static 50% resident set hits roughly 0.7-0.8 at best and LFU/LRU give little over pinning. Single-stream LRU at ~25-50% budget is ~0.43-0.54 per domain (Table 7, summary only). Predictors are good enough to prefetch one layer ahead (~84-97% reported), so SSD-to-RAM streaming can hide latency. KEY CAVEAT for our goal (fewer DRAM bytes per token): an expert cache only saves SSD reads when experts do not fit in RAM. If the full model is already in RAM, the cache saves no DRAM bytes. Expected gain on 16 GB laptop: only for MoE models that exceed RAM; cut SSD misses to roughly 1-(hit) of expert bytes, no gain for dense or in-RAM runs. Not covered: gpt-oss-20b, Qwen3.5/Qwen4, DeepSeek-V3 numbers (none found). Next steps in the task file.
+
+---
+
+[← Repo Home](../README.md) · [Findings Index](README.md) · Summary: [RESEARCH.md §10](../RESEARCH.md#10-performance-edge-follow-up-sparsity-low-bit-mtp-ssd-moe)
